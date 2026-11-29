@@ -7,6 +7,7 @@
  * Étape 4 : spé Vengeance (sorts 1002300-1002313, talents 1002400-1002442, onglet 951). Les sorts propres à chaque
  * spécialisation sont appris ou retirés selon l'arbre principal choisi.
  * Étape 5 : mécaniques retail (Lames démoniaques, Élan, Fragments d'âme, Double saut, 1002500-1002504).
+ * Étape 6 : utilitaires (Interruption, Nova du chaos, Brouillard, Emprisonnement, Sigils de misère et de silence, 1002600-1002605).
  * Règle : 2 effets maximum par sort custom (3 effets = plantage aléatoire du client au chargement).
  */
 
@@ -113,6 +114,8 @@ ClassSpell const SharedSpells[] =
     { 10, 1002007 },                // Plané
     { 10, SPELL_TORMENT },          // Tourment
     { 10, SPELL_DOUBLE_JUMP },      // Double saut
+    { 10, 1002600 },                // Interruption
+    { 22, 1002603 },                // Emprisonnement
     { 18, 1002011 },                // Vue spectrale
     { 20, SPELL_METAMORPHOSIS },    // Métamorphose
 };
@@ -127,6 +130,8 @@ ClassSpell const HavocSpells[] =
     { 12, SPELL_EYE_BEAM },         // Rayon accablant
     { 14, SPELL_VENGEFUL_RETREAT }, // Retraite vengeresse
     { 10, SPELL_DEMON_BLADES },     // Lames démoniaques (passif)
+    { 16, 1002601 },                // Nova du chaos
+    { 21, 1002602 },                // Brouillard
 };
 
 // Vengeance (spécialisation choisie au niveau 10)
@@ -142,6 +147,8 @@ ClassSpell const VengeanceSpells[] =
     { 16, SPELL_INFERNAL_STRIKE },
     { 18, SPELL_FIERY_BRAND },
     { 20, SPELL_SIGIL_OF_FLAME },
+    { 22, 1002604 },                // Sigil de misère
+    { 24, 1002605 },                // Sigil de silence
 };
 
 bool IsVengeance(Unit* unit)
