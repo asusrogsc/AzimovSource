@@ -2213,9 +2213,89 @@ class spell_dru_stampede_triggered : public AuraScript
 };
 }
 
+// Azimov : 5487 - Forme d'ours : Peau épaisse (16929/16930/16931, effet 1 DUMMY) ajoute +26/52/78 % au bonus d'armure de la forme
+class spell_dru_bear_form_thick_hide : public AuraScript
+{
+    void CalcArmor(AuraEffect const* /*aurEff*/, int32& amount, bool& /*canBeRecalculated*/)
+    {
+        if (Unit* caster = GetCaster())
+            if (AuraEffect const* thickHide = caster->GetAuraEffectOfRankedSpell(16929, EFFECT_1))
+                amount += thickHide->GetAmount();
+    }
+
+    void Register() override
+    {
+        DoEffectCalcAmount.Register(&spell_dru_bear_form_thick_hide::CalcArmor, EFFECT_2, SPELL_AURA_MOD_BASE_RESISTANCE_PCT);
+    }
+};
+
+// Azimov : 16857 - Lucioles (farouche) : Agressivité farouche (16858/16859, effet 0 = 2/3) pose 2 ou 3 charges de Lucioles (91565)
+class spell_dru_feral_aggression_faerie_fire : public SpellScript
+{
+    void HandleAfterHit()
+    {
+        Unit* caster = GetCaster();
+        Unit* target = GetHitUnit();
+        if (!caster || !target)
+            return;
+
+        AuraEffect const* aggression = caster->GetAuraEffectOfRankedSpell(16858, EFFECT_0);
+        if (!aggression || aggression->GetAmount() <= 1)
+            return;
+
+        if (Aura* faerieFire = target->GetAura(91565, caster->GetGUID()))
+        {
+            uint8 maxStacks = faerieFire->GetSpellInfo()->StackAmount ? uint8(faerieFire->GetSpellInfo()->StackAmount) : 3;
+            uint8 stacks = uint8(std::min<int32>(maxStacks, faerieFire->GetStackAmount() + aggression->GetAmount() - 1));
+            faerieFire->SetStackAmount(stacks);
+        }
+    }
+
+    void Register() override
+    {
+        AfterHit.Register(&spell_dru_feral_aggression_faerie_fire::HandleAfterHit);
+    }
+};
+
+// Azimov : -33881 - Protection naturelle : touché à 50 % de vie ou moins -> 50/100 % de chances de Récupération (774) gratuite sur soi
+class spell_dru_natures_ward : public AuraScript
+{
+    bool CheckProc(ProcEventInfo& eventInfo)
+    {
+        DamageInfo* damageInfo = eventInfo.GetDamageInfo();
+        if (!damageInfo || !damageInfo->GetDamage())
+            return false;
+
+        Unit* target = GetTarget();
+        if (target->HasAura(774, target->GetGUID()))
+            return false;
+
+        int32 threshold = sSpellMgr->AssertSpellInfo(33881)->Effects[EFFECT_1].CalcValue(); // 50 %
+        if (!target->HealthBelowPctDamaged(threshold, damageInfo->GetDamage()))
+            return false;
+
+        return roll_chance_i(GetEffect(EFFECT_0)->GetAmount());
+    }
+
+    void HandleProc(AuraEffect const* /*aurEff*/, ProcEventInfo& /*eventInfo*/)
+    {
+        PreventDefaultAction();
+        GetTarget()->CastSpell(GetTarget(), 774, CastSpellExtraArgs(TRIGGERED_FULL_MASK));
+    }
+
+    void Register() override
+    {
+        DoCheckProc.Register(&spell_dru_natures_ward::CheckProc);
+        OnEffectProc.Register(&spell_dru_natures_ward::HandleProc, EFFECT_0, SPELL_AURA_DUMMY);
+    }
+};
+
 void AddSC_druid_spell_scripts()
 {
     using namespace Spells::Druid;
+    RegisterSpellScript(spell_dru_bear_form_thick_hide);
+    RegisterSpellScript(spell_dru_feral_aggression_faerie_fire);
+    RegisterSpellScript(spell_dru_natures_ward);
     RegisterSpellScript(spell_dru_astral_alignment);
     RegisterSpellScript(spell_dru_berserk);
     RegisterSpellScript(spell_dru_blood_in_the_water);
