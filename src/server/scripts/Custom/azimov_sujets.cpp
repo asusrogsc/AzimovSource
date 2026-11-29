@@ -37,6 +37,7 @@
 #include "Map.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
+#include "Pet.h"
 #include "Player.h"
 #include "ScriptedCreature.h"
 #include "Spell.h"
@@ -370,6 +371,10 @@ struct npc_azimov_sujet : public ScriptedAI
     {
         std::vector<Unit*> party;
         party.push_back(owner);
+        // Familier du joueur (chasseur, démoniste…) : il fait partie du groupe (soins, menace, cibles)
+        if (Pet* pet = owner->GetPet())
+            if (pet->IsAlive() && pet->IsInMap(me))
+                party.push_back(pet);
         std::lock_guard<std::mutex> guard(s_lock);
         auto itr = s_groups.find(owner->GetGUID().GetCounter());
         if (itr != s_groups.end())
@@ -427,6 +432,16 @@ struct npc_azimov_sujet : public ScriptedAI
         if (Unit* v = owner->GetVictim())
             if (CanFight(v) && v->IsInCombat())
                 return v;
+        // Tir à distance (chasseur…) ou sorts : pas de « victime » au corps à corps -> cible sélectionnée du joueur
+        if (owner->IsInCombat())
+            if (Unit* sel = owner->GetSelectedUnit())
+                if (sel != me && CanFight(sel) && sel->IsInCombat() && me->IsWithinDistInMap(sel, 60.0f))
+                    return sel;
+        // Cible du familier
+        if (Pet* pet = owner->GetPet())
+            if (Unit* v = pet->GetVictim())
+                if (CanFight(v) && v->IsInCombat() && me->IsWithinDistInMap(v, 60.0f))
+                    return v;
         Unit* best = nullptr;
         float bestDist = 0.0f;
         for (Unit* member : party)
