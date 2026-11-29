@@ -13134,6 +13134,10 @@ PlayerMovementPendingChange::PlayerMovementPendingChange()
 // baseRage means damage taken when attacker = false
 int32 Unit::RewardRage(uint32 baseRage, bool asAttacker)
 {
+    // Azimov : la Fureur du Chasseur de démons ne vient que de ses techniques (pas des coups donnés ou reçus)
+    if (GetTypeId() == TYPEID_PLAYER && getClass() == CLASS_DEMON_HUNTER)
+        return 0;
+
     float addRage = baseRage;
 
     addRage *= sWorld->getRate(RATE_POWER_RAGE_INCOME);
