@@ -30,6 +30,12 @@ enum Spells : uint32
     SPELL_META_HASTE        = 1002013,
 };
 
+enum Displays : uint32
+{
+    DISPLAY_META_MALE       = 50092, // Creature/DHMaleDPS
+    DISPLAY_META_FEMALE     = 50093, // Creature/DHFemaleDPS
+};
+
 // Premier rang et nombre de rangs des talents à effet scripté
 struct Talent { uint32 first; uint8 ranks; int32 perRank; };
 Talent const TALENT_FEL_RUSH_CD      = { 1002106, 2, 3000 };  // -3 s par rang
@@ -208,6 +214,10 @@ class spell_azimov_dh_metamorphosis : public SpellScript
             return;
 
         caster->CastSpell(caster, SPELL_META_HASTE, true);
+
+        // Forme de démon retail (homme / femme) : remplace le modèle de la transformation, restauré à la fin de l'aura
+        if (caster->HasAura(SPELL_METAMORPHOSIS))
+            caster->SetDisplayId(caster->getGender() == GENDER_MALE ? DISPLAY_META_MALE : DISPLAY_META_FEMALE);
 
         if (int32 ms = TalentBonus(caster, TALENT_META_DURATION))
             for (uint32 spellId : { uint32(SPELL_METAMORPHOSIS), uint32(SPELL_META_HASTE) })
