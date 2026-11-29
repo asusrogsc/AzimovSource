@@ -1475,9 +1475,7 @@ void Aura::HandleAuraSpecificMods(AuraApplication const* aurApp, Unit* caster, b
                 if (!caster)
                     break;
                 // Power word: shield
-                // Azimov : Extase seulement si le bouclier a été entièrement absorbé (pas sur une dissipation)
-                if (removeMode.HasFlag(AuraRemoveFlags::ByEnemySpell) && GetSpellInfo()->SpellFamilyFlags[0] & 0x00000001
-                    && GetEffect(EFFECT_0) && GetEffect(EFFECT_0)->GetAmount() <= 0)
+                if (removeMode.HasFlag(AuraRemoveFlags::ByEnemySpell) && GetSpellInfo()->SpellFamilyFlags[0] & 0x00000001)
                 {
                     // Rapture
                     if (Aura const* aura = caster->GetAuraOfRankedSpell(47535))

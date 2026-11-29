@@ -6595,6 +6595,12 @@ int32 Unit::SpellDamageBonusTaken(Unit* caster, SpellInfo const* spellProto, int
                 if ((*i)->GetMiscValue() & SPELL_SCHOOL_MASK_NORMAL)
                     AddPct(TakenTotalMod, (*i)->GetAmount());
                 break;
+            // Azimov : Sanctum intérieur (14747/14770/14771) : -X % dégâts des sorts subis sous Feu intérieur
+            case 51:
+                if ((*i)->GetSpellInfo()->SpellFamilyName == SPELLFAMILY_PRIEST && (*i)->GetEffIndex() == EFFECT_0
+                    && (spellProto->GetSchoolMask() & ~SPELL_SCHOOL_MASK_NORMAL) && HasAura(588))
+                    AddPct(TakenTotalMod, -(*i)->GetAmount());
+                break;
         }
     }
 
@@ -6781,14 +6787,27 @@ float Unit::SpellCritChanceTaken(Unit const* caster, SpellInfo const* spellInfo,
                             break;
                         case 57470: // Renewed Hope
                         case 57472:
-                            // Azimov : 4.3.4 -> seulement sur les cibles sous Âme affaiblie (pas Grâce)
-                            if (HasAura(6788))
+                            if (HasAura(6788) || HasAura(47930))
                                 crit_chance += aurEff->GetAmount();
                             break;
                         default:
                             break;
                     }
                 }
+                // Azimov : Regain d'espoir (57470/57472) est une aura DUMMY, la boucle ci-dessus ne la voyait jamais.
+                // Cibles sous Âme affaiblie ou sous la Grâce du lanceur (47930 rang 1, 77613 rang 2).
+                if (spellInfo->SpellFamilyName == SPELLFAMILY_PRIEST)
+                {
+                    for (AuraEffect const* aurEff : caster->GetAuraEffectsByType(SPELL_AURA_DUMMY))
+                    {
+                        if (aurEff->GetSpellInfo()->SpellFamilyName != SPELLFAMILY_PRIEST || aurEff->GetSpellInfo()->SpellIconID != 329
+                            || aurEff->GetEffIndex() != EFFECT_0 || !aurEff->IsAffectingSpell(spellInfo))
+                            continue;
+                        if (HasAura(6788) || HasAura(47930, caster->GetGUID()) || HasAura(77613, caster->GetGUID()))
+                            crit_chance += aurEff->GetAmount();
+                    }
+                }
+
                 // Custom crit by class
                 switch (spellInfo->SpellFamilyName)
                 {

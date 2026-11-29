@@ -3207,6 +3207,17 @@ void SpellMgr::LoadSpellInfoCorrections()
         spellInfo->Effects[EFFECT_0].TargetA = TARGET_DEST_DB;
     });
 
+    // Azimov : Focalisation intérieure et Grâce doivent aussi toucher Soins (2050, masque 0x400), comme le dit l'infobulle
+    ApplySpellFix({ 89485 }, [](SpellInfo* spellInfo)
+    {
+        spellInfo->Effects[EFFECT_0].SpellClassMask[0] |= 0x400;
+        spellInfo->Effects[EFFECT_1].SpellClassMask[0] |= 0x400;
+    });
+    ApplySpellFix({ 47516, 47517 }, [](SpellInfo* spellInfo)
+    {
+        spellInfo->Effects[EFFECT_0].SpellClassMask[0] |= 0x400;
+    });
+
     // Renewed Hope
     ApplySpellFix({
         57470, // (Rank 1)

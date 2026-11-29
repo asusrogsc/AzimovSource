@@ -301,7 +301,8 @@ class spell_pri_divine_aegis : public AuraScript
     {
         PreventDefaultAction();
 
-        int32 absorb = CalculatePct(int32(eventInfo.GetHealInfo()->GetEffectiveHeal()), aurEff->GetAmount());
+        // Azimov : comme en 4.3.4, l'Égide compte le soin total (surplus compris), sinon rien sur une cible pleine vie
+        int32 absorb = CalculatePct(int32(eventInfo.GetHealInfo()->GetHeal()), aurEff->GetAmount());
 
         // Multiple effects stack, so let's try to find this aura.
         if (AuraEffect const* aegis = eventInfo.GetProcTarget()->GetAuraEffect(SPELL_PRIEST_DIVINE_AEGIS, EFFECT_0))
@@ -727,9 +728,7 @@ class spell_pri_power_word_shield_AuraScript : public AuraScript
 
             amount += int32(bonus);
 
-            // Twin Disciplines
-            if (AuraEffect const* twinDisciplines = caster->GetAuraEffectOfRankedSpell(SPELL_PRIEST_TWIN_DISCIPLINES_RANK_1, EFFECT_1))
-                AddPct(amount, twinDisciplines->GetAmount());
+            // Twin Disciplines : Azimov, déjà compris dans SPELL_AURA_MOD_HEALING_DONE_PERCENT juste en dessous (était compté deux fois)
 
             // Focused Power
             amount *= caster->GetTotalAuraMultiplier(SPELL_AURA_MOD_HEALING_DONE_PERCENT);
@@ -1622,6 +1621,14 @@ class spell_pri_atonement_heal : public SpellScript
     void Register() override
     {
         OnObjectAreaTargetSelect.Register(&spell_pri_atonement_heal::FilterTargets, EFFECT_0, TARGET_UNIT_DEST_AREA_ALLY);
+        OnEffectHitTarget.Register(&spell_pri_atonement_heal::HalveSelfHeal, EFFECT_0, SPELL_EFFECT_HEAL);
+    }
+
+    // Azimov : « Si le prêtre est soigné par Expiation, l'effet est réduit de moitié »
+    void HalveSelfHeal(SpellEffIndex /*effIndex*/)
+    {
+        if (GetHitUnit() == GetCaster())
+            SetHitHeal(GetHitHeal() / 2);
     }
 };
 
@@ -1988,8 +1995,8 @@ private:
 
 }
 
-// Azimov : -92295 - Train de pensées (absent du fork)
-// Soins supérieurs : -5 s sur Focalisation intérieure ; Châtiment : -0,5 s sur Pénitence
+// Azimov : -92295 - Fil de la pensée (absent du fork). Valeurs du DBC : 5 s et 500 ms ; 50 % / 100 %
+// Soins supérieurs : temps de recharge de Focalisation intérieure ; Châtiment : temps de recharge de Pénitence
 class spell_pri_train_of_thought : public AuraScript
 {
     bool Validate(SpellInfo const* /*spellInfo*/) override
@@ -2000,8 +2007,10 @@ class spell_pri_train_of_thought : public AuraScript
     bool CheckProc(ProcEventInfo& eventInfo)
     {
         SpellInfo const* spellInfo = eventInfo.GetSpellInfo();
-        return spellInfo && spellInfo->SpellFamilyName == SPELLFAMILY_PRIEST
-            && (spellInfo->SpellFamilyFlags[0] & (0x00001000 | 0x00000080));
+        if (!spellInfo || spellInfo->SpellFamilyName != SPELLFAMILY_PRIEST
+            || !(spellInfo->SpellFamilyFlags[0] & (0x00001000 | 0x00000080)))
+            return false;
+        return roll_chance_i(GetId() == 92295 ? 50 : 100);
     }
 
     void HandleProc(ProcEventInfo& eventInfo)
@@ -2011,7 +2020,7 @@ class spell_pri_train_of_thought : public AuraScript
         Unit* target = GetTarget();
         if (spellInfo->SpellFamilyFlags[0] & 0x00001000)      // Soins supérieurs
             target->GetSpellHistory()->ModifyCooldown(Spells::Priest::SPELL_PRIEST_INNER_FOCUS, -5000);
-        else if (spellInfo->SpellFamilyFlags[0] & 0x00000080) // Châtiment
+        else                                                  // Châtiment
             target->GetSpellHistory()->ModifyCooldown(47540, -500);
     }
 
@@ -2022,7 +2031,7 @@ class spell_pri_train_of_thought : public AuraScript
     }
 };
 
-// Azimov : -45234 - Volonté concentrée : coup critique subi OU dégâts > 10 % de la vie max
+// Azimov : -45234 - Volonté focalisée : coup critique non périodique OU dégâts > 10 % de la vie max
 class spell_pri_focused_will : public AuraScript
 {
     bool CheckProc(ProcEventInfo& eventInfo)
@@ -2031,10 +2040,10 @@ class spell_pri_focused_will : public AuraScript
         if (!damageInfo || !damageInfo->GetDamage())
             return false;
 
-        if (eventInfo.GetHitMask() & PROC_HIT_CRITICAL)
+        if ((eventInfo.GetHitMask() & PROC_HIT_CRITICAL) && damageInfo->GetDamageType() != DOT)
             return true;
 
-        return uint64(damageInfo->GetDamage()) * 10 >= uint64(GetTarget()->GetMaxHealth());
+        return uint64(damageInfo->GetDamage()) * 10 > uint64(GetTarget()->GetMaxHealth());
     }
 
     void Register() override
