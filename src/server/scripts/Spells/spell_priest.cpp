@@ -22,7 +22,9 @@
  */
 
 #include "ScriptMgr.h"
+#include "CellImpl.h"
 #include "GridNotifiers.h"
+#include "GridNotifiersImpl.h"
 #include "Player.h"
 #include "SpellAuraEffects.h"
 #include "SpellHistory.h"
@@ -851,8 +853,8 @@ class spell_pri_shadow_word_death : public SpellScript
         {
             damage *= 3;
 
-            // Mind Melt talent bonus
-            if (AuraEffect const* effect = target->GetDummyAuraEffect(SPELLFAMILY_PRIEST, PRIEST_ICON_ID_MIND_MELT, EFFECT_0))
+            // Mind Melt talent bonus (Azimov : talent du lanceur, pas de la cible)
+            if (AuraEffect const* effect = caster->GetDummyAuraEffect(SPELLFAMILY_PRIEST, PRIEST_ICON_ID_MIND_MELT, EFFECT_0))
                 AddPct(damage, effect->GetAmount());
         }
 
@@ -984,7 +986,7 @@ class spell_pri_vampiric_touch : public AuraScript
             });
     }
 
-    void HandleDispel(DispelInfo* /*dispelInfo*/)
+    void HandleDispel(DispelInfo* dispelInfo)
     {
         if (Unit* caster = GetCaster())
             if (Unit* target = GetUnitOwner())
@@ -993,6 +995,26 @@ class spell_pri_vampiric_touch : public AuraScript
                     int32 damage = aurEff->GetAmount() * 8;
                     // backfire damage
                     caster->CastSpell(target, SPELL_PRIEST_VAMPIRIC_TOUCH_DISPEL, CastSpellExtraArgs(aurEff).AddSpellBP0(damage));
+
+                    // Azimov : Péché et punition (87099 / 87100) : 50 / 100 % de chances que le dissipateur
+                    // et les ennemis du prêtre à 6 m de lui soient terrifiés (87204)
+                    Unit* dispeller = dispelInfo->GetDispeller() ? dispelInfo->GetDispeller()->ToUnit() : nullptr;
+                    if (!dispeller || !caster->IsValidAttackTarget(dispeller))
+                        return;
+                    if (AuraEffect const* sin = caster->GetAuraEffectOfRankedSpell(87099, EFFECT_1))
+                    {
+                        if (!roll_chance_i(sin->GetSpellInfo()->Effects[EFFECT_0].CalcValue(caster)))
+                            return;
+                        std::list<Unit*> around;
+                        Trinity::AnyUnfriendlyUnitInObjectRangeCheck check(dispeller, caster, 6.0f);
+                        Trinity::UnitListSearcher<Trinity::AnyUnfriendlyUnitInObjectRangeCheck> searcher(dispeller, around, check);
+                        Cell::VisitAllObjects(dispeller, searcher, 6.0f);
+                        around.remove(dispeller);
+                        around.push_front(dispeller);
+                        for (Unit* u : around)
+                            if (caster->IsValidAttackTarget(u))
+                                caster->AddAura(87204, u);
+                    }
                 }
     }
 
@@ -2052,6 +2074,21 @@ class spell_pri_focused_will : public AuraScript
     }
 };
 
+// Azimov : -87099 - Péché et punition : coup critique de Fouet mental -> -5 / -10 s sur l'Ombrefiel (34433)
+class spell_pri_sin_and_punishment : public AuraScript
+{
+    void HandleProc(AuraEffect const* aurEff, ProcEventInfo& /*eventInfo*/)
+    {
+        PreventDefaultAction();
+        GetTarget()->GetSpellHistory()->ModifyCooldown(34433, -aurEff->GetAmount() * IN_MILLISECONDS);
+    }
+
+    void Register() override
+    {
+        OnEffectProc.Register(&spell_pri_sin_and_punishment::HandleProc, EFFECT_1, SPELL_AURA_DUMMY);
+    }
+};
+
 void AddSC_priest_spell_scripts()
 {
     using namespace Spells::Priest;
@@ -2110,4 +2147,5 @@ void AddSC_priest_spell_scripts()
     RegisterSpellScript(spell_pri_vampiric_touch);
     RegisterSpellScript(spell_pri_train_of_thought);
     RegisterSpellScript(spell_pri_focused_will);
+    RegisterSpellScript(spell_pri_sin_and_punishment);
 }
