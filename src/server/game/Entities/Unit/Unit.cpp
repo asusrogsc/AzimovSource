@@ -6781,7 +6781,8 @@ float Unit::SpellCritChanceTaken(Unit const* caster, SpellInfo const* spellInfo,
                             break;
                         case 57470: // Renewed Hope
                         case 57472:
-                            if (HasAura(6788) || HasAura(47930))
+                            // Azimov : 4.3.4 -> seulement sur les cibles sous Âme affaiblie (pas Grâce)
+                            if (HasAura(6788))
                                 crit_chance += aurEff->GetAmount();
                             break;
                         default:

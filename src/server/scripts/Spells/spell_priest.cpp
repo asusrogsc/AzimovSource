@@ -1988,6 +1988,61 @@ private:
 
 }
 
+// Azimov : -92295 - Train de pensées (absent du fork)
+// Soins supérieurs : -5 s sur Focalisation intérieure ; Châtiment : -0,5 s sur Pénitence
+class spell_pri_train_of_thought : public AuraScript
+{
+    bool Validate(SpellInfo const* /*spellInfo*/) override
+    {
+        return ValidateSpellInfo({ Spells::Priest::SPELL_PRIEST_INNER_FOCUS, 47540 });
+    }
+
+    bool CheckProc(ProcEventInfo& eventInfo)
+    {
+        SpellInfo const* spellInfo = eventInfo.GetSpellInfo();
+        return spellInfo && spellInfo->SpellFamilyName == SPELLFAMILY_PRIEST
+            && (spellInfo->SpellFamilyFlags[0] & (0x00001000 | 0x00000080));
+    }
+
+    void HandleProc(ProcEventInfo& eventInfo)
+    {
+        PreventDefaultAction();
+        SpellInfo const* spellInfo = eventInfo.GetSpellInfo();
+        Unit* target = GetTarget();
+        if (spellInfo->SpellFamilyFlags[0] & 0x00001000)      // Soins supérieurs
+            target->GetSpellHistory()->ModifyCooldown(Spells::Priest::SPELL_PRIEST_INNER_FOCUS, -5000);
+        else if (spellInfo->SpellFamilyFlags[0] & 0x00000080) // Châtiment
+            target->GetSpellHistory()->ModifyCooldown(47540, -500);
+    }
+
+    void Register() override
+    {
+        DoCheckProc.Register(&spell_pri_train_of_thought::CheckProc);
+        OnProc.Register(&spell_pri_train_of_thought::HandleProc);
+    }
+};
+
+// Azimov : -45234 - Volonté concentrée : coup critique subi OU dégâts > 10 % de la vie max
+class spell_pri_focused_will : public AuraScript
+{
+    bool CheckProc(ProcEventInfo& eventInfo)
+    {
+        DamageInfo* damageInfo = eventInfo.GetDamageInfo();
+        if (!damageInfo || !damageInfo->GetDamage())
+            return false;
+
+        if (eventInfo.GetHitMask() & PROC_HIT_CRITICAL)
+            return true;
+
+        return uint64(damageInfo->GetDamage()) * 10 >= uint64(GetTarget()->GetMaxHealth());
+    }
+
+    void Register() override
+    {
+        DoCheckProc.Register(&spell_pri_focused_will::CheckProc);
+    }
+};
+
 void AddSC_priest_spell_scripts()
 {
     using namespace Spells::Priest;
@@ -2044,4 +2099,6 @@ void AddSC_priest_spell_scripts()
     RegisterSpellScript(spell_pri_vampiric_embrace);
     RegisterSpellScript(spell_pri_vampiric_embrace_target);
     RegisterSpellScript(spell_pri_vampiric_touch);
+    RegisterSpellScript(spell_pri_train_of_thought);
+    RegisterSpellScript(spell_pri_focused_will);
 }
