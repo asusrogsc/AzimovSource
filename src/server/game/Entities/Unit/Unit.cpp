@@ -8574,7 +8574,21 @@ void Unit::setDeathState(DeathState s)
                                                             // vehicles use special type of charm that is not removed by the next function
                                                             // triggering an assert
         UnsummonAllTotems();
+
+        // Azimov : les sujets (gardiens 990001-990005) restent quand le joueur meurt, pour que la soigneuse
+        // puisse le ressusciter. Ils sont retirés le temps de RemoveAllControlled puis remis.
+        std::vector<Unit*> sujets;
+        if (GetTypeId() == TYPEID_PLAYER)
+            for (Unit* controlled : m_Controlled)
+                if (controlled->GetTypeId() == TYPEID_UNIT && controlled->GetEntry() >= 990001 && controlled->GetEntry() <= 990005)
+                    sujets.push_back(controlled);
+        for (Unit* sujet : sujets)
+            m_Controlled.erase(sujet);
+
         RemoveAllControlled();
+
+        for (Unit* sujet : sujets)
+            m_Controlled.insert(sujet);
         RemoveAllAurasOnDeath();
     }
 

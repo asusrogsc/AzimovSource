@@ -16,6 +16,7 @@
  */
 
 #include "Loot.h"
+#include "AzimovForge.h"
 #include "DBCStores.h"
 #include "Group.h"
 #include "ItemEnchantmentMgr.h"
@@ -39,6 +40,10 @@ LootItem::LootItem(LootStoreItem const& li)
     itemid      = li.itemid;
     conditions   = li.conditions;
     is_currency = li.is_currency;
+
+    // Azimov : Forge (De guerre / Forgé par les Titans / Béni par Azimov)
+    if (!is_currency)
+        itemid = AzimovForge::Roll(itemid);
 
     if (!is_currency)
     {
