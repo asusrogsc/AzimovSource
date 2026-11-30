@@ -1404,9 +1404,68 @@ class spell_rogue_venomous_wounds : public AuraScript
 };
 }
 
+// Azimov : 51723 - Éventail de couteaux : Poisons abominables (16513/16514/16515, effet 2 = 33/66/100 %)
+// Le sort utilise l'arme de jet : sans ce script, les poisons des armes de mêlée ne s'appliquaient jamais.
+class spell_rog_fan_of_knives_vile_poisons : public SpellScript
+{
+    void HandleHit(SpellEffIndex /*effIndex*/)
+    {
+        Player* caster = GetCaster()->ToPlayer();
+        Unit* target = GetHitUnit();
+        if (!caster || !target || !target->IsAlive())
+            return;
+
+        AuraEffect const* vile = caster->GetAuraEffectOfRankedSpell(16513, EFFECT_2);
+        if (!vile || vile->GetAmount() <= 0)
+            return;
+
+        for (uint8 slot : { EQUIPMENT_SLOT_MAINHAND, EQUIPMENT_SLOT_OFFHAND })
+        {
+            Item* item = caster->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+            if (!item || item->IsBroken() || item->GetTemplate()->GetClass() != ITEM_CLASS_WEAPON)
+                continue;
+
+            uint32 enchantId = item->GetEnchantmentId(TEMP_ENCHANTMENT_SLOT);
+            SpellItemEnchantmentEntry const* enchant = sSpellItemEnchantmentStore.LookupEntry(enchantId);
+            if (!enchant)
+                continue;
+
+            for (uint8 s = 0; s < MAX_ITEM_ENCHANTMENT_EFFECTS; ++s)
+            {
+                if (enchant->Effect[s] != ITEM_ENCHANTMENT_TYPE_COMBAT_SPELL)
+                    continue;
+
+                SpellInfo const* poison = sSpellMgr->GetSpellInfo(enchant->EffectArg[s]);
+                if (!poison || poison->SpellFamilyName != SPELLFAMILY_ROGUE)
+                    continue;
+
+                float chance = enchant->EffectPointsMin[s] != 0 ? float(enchant->EffectPointsMin[s]) : caster->GetWeaponProcChance();
+                if (SpellEnchantProcEntry const* entry = sSpellMgr->GetSpellEnchantProcEvent(enchantId))
+                {
+                    if (entry->ProcsPerMinute != 0.f)
+                        chance = caster->GetPPMProcChance(item->GetTemplate()->GetDelay(), entry->ProcsPerMinute, poison);
+                    else if (entry->Chance != 0.f)
+                        chance = entry->Chance;
+                }
+                caster->ApplySpellMod(poison, SpellModOp::ProcChance, chance);
+                chance = chance * vile->GetAmount() / 100.0f;
+
+                if (roll_chance_f(chance))
+                    caster->CastSpell(target, poison->Id, CastSpellExtraArgs(item));
+            }
+        }
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget.Register(&spell_rog_fan_of_knives_vile_poisons::HandleHit, EFFECT_0, SPELL_EFFECT_WEAPON_PERCENT_DAMAGE);
+    }
+};
+
 void AddSC_rogue_spell_scripts()
 {
     using namespace Spells::Rogue;
+    RegisterSpellScript(spell_rog_fan_of_knives_vile_poisons);
     RegisterSpellScript(spell_rog_bandits_guile);
     RegisterSpellScript(spell_rog_blade_flurry);
     RegisterSpellScript(spell_rog_cheat_death);

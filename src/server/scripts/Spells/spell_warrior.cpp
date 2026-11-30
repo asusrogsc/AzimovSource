@@ -1115,9 +1115,46 @@ class spell_warr_heroic_strike : public SpellScript
 };
 }
 
+// Azimov : 12289 / 12668 - Brise-genou amélioré : immobilise seulement quand on RÉAPPLIQUE Brise-genou (1715)
+// (règle en phase d'incantation : l'ancien Brise-genou est encore sur la cible ; délai 60 / 30 s dans spell_proc)
+class spell_warr_improved_hamstring : public AuraScript
+{
+    bool CheckProc(ProcEventInfo& eventInfo)
+    {
+        Unit* target = eventInfo.GetProcTarget();
+        return target && target->HasAura(1715, GetTarget()->GetGUID());
+    }
+
+    void Register() override
+    {
+        DoCheckProc.Register(&spell_warr_improved_hamstring::CheckProc);
+    }
+};
+
+// Azimov : -81913 - Par le fil de l'épée : seulement quand un coup fait passer à 20 % de vie ou moins (délai 2 min dans spell_proc)
+class spell_warr_die_by_the_sword : public AuraScript
+{
+    bool CheckProc(ProcEventInfo& eventInfo)
+    {
+        DamageInfo* damageInfo = eventInfo.GetDamageInfo();
+        if (!damageInfo || !damageInfo->GetDamage())
+            return false;
+
+        Unit* target = GetTarget();
+        return !target->HealthBelowPct(21) && target->HealthBelowPctDamaged(21, damageInfo->GetDamage());
+    }
+
+    void Register() override
+    {
+        DoCheckProc.Register(&spell_warr_die_by_the_sword::CheckProc);
+    }
+};
+
 void AddSC_warrior_spell_scripts()
 {
     using namespace Spells::Warrior;
+    RegisterSpellScript(spell_warr_improved_hamstring);
+    RegisterSpellScript(spell_warr_die_by_the_sword);
     RegisterSpellScript(spell_warr_blood_craze);
     RegisterSpellScript(spell_warr_bloodthirst);
     RegisterSpellScript(spell_warr_bloodthirst_heal);
