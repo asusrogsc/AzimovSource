@@ -512,6 +512,17 @@ void Pet::setDeathState(DeathState s)                       // overwrite virtual
 
             //SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_STUNNED);
         }
+
+        // Azimov : Renaissance démoniaque (88446 / 88447) : le démon invoqué meurt -> prochain sort d'invocation
+        // plus rapide (88448, -50 / -100 %), recharge interne via le marqueur 89140
+        if (getPetType() == SUMMON_PET)
+            if (Player* owner = GetOwner())
+                if (AuraEffect const* rebirth = owner->GetAuraEffectOfRankedSpell(88446, EFFECT_0))
+                    if (!owner->HasAura(89140))
+                    {
+                        owner->CastSpell(owner, 88448, CastSpellExtraArgs(true).AddSpellBP0(-rebirth->GetAmount()));
+                        owner->CastSpell(owner, 89140, true);
+                    }
     }
     else if (getDeathState() == ALIVE)
     {

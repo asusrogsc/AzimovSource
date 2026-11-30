@@ -22,6 +22,8 @@
  */
 
 #include "ScriptMgr.h"
+#include "CellImpl.h"
+#include "GridNotifiersImpl.h"
 #include "GridNotifiers.h"
 #include "ObjectAccessor.h"
 #include "Pet.h"
@@ -1787,9 +1789,108 @@ class spell_mage_frostfire_bolt : public SpellScript
 };
 }
 
+// Azimov : -86948 - Cautérisation : rien n'était codé.
+// Coup mortel -> 50/100 % de chances de rester à 40 % de vie (eff1), puis brûlure 87023 ; une fois par minute.
+class spell_mage_cauterize : public AuraScript
+{
+    void CalculateAmount(AuraEffect const* /*aurEff*/, int32& amount, bool& /*canBeRecalculated*/)
+    {
+        amount = -1; // absorption illimitée, gérée dans Absorb
+    }
+
+    void Absorb(AuraEffect* aurEff, DamageInfo& dmgInfo, uint32& absorbAmount)
+    {
+        absorbAmount = 0;
+        Unit* target = GetTarget();
+        if (dmgInfo.GetDamage() < target->GetHealth() || target->GetSpellHistory()->HasCooldown(87023)
+            || !roll_chance_i(aurEff->GetAmount()))
+            return;
+
+        int32 healthPct = GetSpellInfo()->Effects[EFFECT_1].CalcValue(target);
+        uint32 keep = target->CountPctFromMaxHealth(healthPct);
+        absorbAmount = dmgInfo.GetDamage() - target->GetHealth() + keep;
+        if (absorbAmount > dmgInfo.GetDamage())
+            absorbAmount = dmgInfo.GetDamage();
+
+        target->CastSpell(target, 87023, true);
+        target->GetSpellHistory()->AddCooldown(87023, 0, std::chrono::minutes(1));
+    }
+
+    void Register() override
+    {
+        DoEffectCalcAmount.Register(&spell_mage_cauterize::CalculateAmount, EFFECT_0, SPELL_AURA_SCHOOL_ABSORB);
+        OnEffectAbsorb.Register(&spell_mage_cauterize::Absorb, EFFECT_0);
+    }
+};
+
+// Azimov : -83156 - Froid perçant : critique d'Éclair de givre -> engourdissement 83154 sur 1/2 cibles proches en plus
+class spell_mage_piercing_chill : public AuraScript
+{
+    void HandleProc(AuraEffect const* aurEff, ProcEventInfo& eventInfo)
+    {
+        PreventDefaultAction();
+        Unit* caster = GetTarget();
+        Unit* victim = eventInfo.GetProcTarget();
+        if (!victim)
+            return;
+
+        std::list<Unit*> targets;
+        Trinity::AnyUnfriendlyUnitInObjectRangeCheck check(victim, caster, 10.0f);
+        Trinity::UnitListSearcher<Trinity::AnyUnfriendlyUnitInObjectRangeCheck> searcher(victim, targets, check);
+        Cell::VisitAllObjects(victim, searcher, 10.0f);
+        targets.remove(victim);
+        targets.remove_if([caster](Unit* u) { return !caster->IsValidAttackTarget(u); });
+        targets.sort(Trinity::ObjectDistanceOrderPred(victim));
+
+        int32 count = aurEff->GetAmount();
+        for (Unit* u : targets)
+        {
+            if (count-- <= 0)
+                break;
+            caster->AddAura(83154, u);
+        }
+    }
+
+    void Register() override
+    {
+        OnEffectProc.Register(&spell_mage_piercing_chill::HandleProc, EFFECT_0, SPELL_AURA_DUMMY);
+    }
+};
+
+// Azimov : -86303 - Barrière réactive : coup qui fait passer sous 50 % -> Barrière de glace (11426) sans mana, si elle n'est pas en recharge
+class spell_mage_reactive_barrier : public AuraScript
+{
+    bool CheckProc(ProcEventInfo& eventInfo)
+    {
+        DamageInfo* damageInfo = eventInfo.GetDamageInfo();
+        Player* player = GetTarget()->ToPlayer();
+        if (!damageInfo || !damageInfo->GetDamage() || !player || !player->HasSpell(11426))
+            return false;
+        if (player->GetSpellHistory()->HasCooldown(11426))
+            return false;
+        return !player->HealthBelowPct(50) && player->HealthBelowPctDamaged(50, damageInfo->GetDamage());
+    }
+
+    void HandleProc(AuraEffect const* /*aurEff*/, ProcEventInfo& /*eventInfo*/)
+    {
+        PreventDefaultAction();
+        GetTarget()->CastSpell(GetTarget(), 11426, CastSpellExtraArgs(TriggerCastFlags(TRIGGERED_IGNORE_POWER_COST | TRIGGERED_IGNORE_REAGENT_COST
+            | TRIGGERED_IGNORE_GCD | TRIGGERED_IGNORE_CAST_IN_PROGRESS | TRIGGERED_CAST_DIRECTLY)));
+    }
+
+    void Register() override
+    {
+        DoCheckProc.Register(&spell_mage_reactive_barrier::CheckProc);
+        OnEffectProc.Register(&spell_mage_reactive_barrier::HandleProc, EFFECT_0, SPELL_AURA_PROC_TRIGGER_SPELL);
+    }
+};
+
 void AddSC_mage_spell_scripts()
 {
     using namespace Spells::Mage;
+    RegisterSpellScript(spell_mage_cauterize);
+    RegisterSpellScript(spell_mage_piercing_chill);
+    RegisterSpellScript(spell_mage_reactive_barrier);
     RegisterSpellScript(spell_mage_arcane_missiles_trigger);
     RegisterSpellScript(spell_mage_arcane_potency);
     RegisterSpellScript(spell_mage_blast_wave);

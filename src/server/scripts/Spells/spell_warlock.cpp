@@ -22,6 +22,10 @@
  */
 
 #include "ScriptMgr.h"
+#include "CellImpl.h"
+#include "GridNotifiers.h"
+#include "GridNotifiersImpl.h"
+#include "SpellHistory.h"
 #include "Creature.h"
 #include "GameObject.h"
 #include "ObjectAccessor.h"
@@ -1814,9 +1818,130 @@ private:
 };
 }
 
+// Azimov : 5782 - Peur : Peur améliorée (53754 / 53759) -> Cauchemar 60946 / 60947 à la fin de la peur
+class spell_warl_improved_fear : public AuraScript
+{
+    void HandleRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        if (GetTargetApplication()->GetRemoveMode().HasFlag(AuraRemoveFlags::ByDeath))
+            return;
+        Unit* caster = GetCaster();
+        if (!caster)
+            return;
+        uint32 nightmare = caster->HasAura(53759) ? 60947 : (caster->HasAura(53754) ? 60946 : 0);
+        if (nightmare)
+            caster->CastSpell(GetTarget(), nightmare, true);
+    }
+
+    void Register() override
+    {
+        AfterEffectRemove.Register(&spell_warl_improved_fear::HandleRemove, EFFECT_0, SPELL_AURA_MOD_FEAR, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
+// Azimov : 6229 / 91711 - Gardien d'ombre / du Néant : Protection du Néant (30299 / 30301, effet 0 = 15 / 30 %)
+// -> réduction des dégâts de l'école absorbée (54370-54375)
+class spell_warl_nether_protection : public AuraScript
+{
+    void HandleAbsorb(AuraEffect* /*aurEff*/, DamageInfo& dmgInfo, uint32& absorbAmount)
+    {
+        Unit* target = GetTarget();
+        if (!absorbAmount)
+            return;
+        AuraEffect const* talent = target->GetAuraEffectOfRankedSpell(30299, EFFECT_0);
+        if (!talent)
+            return;
+
+        uint32 school = dmgInfo.GetSchoolMask();
+        uint32 buff = 0;
+        if (school & SPELL_SCHOOL_MASK_HOLY)        buff = 54370;
+        else if (school & SPELL_SCHOOL_MASK_FIRE)   buff = 54371;
+        else if (school & SPELL_SCHOOL_MASK_FROST)  buff = 54372;
+        else if (school & SPELL_SCHOOL_MASK_ARCANE) buff = 54373;
+        else if (school & SPELL_SCHOOL_MASK_SHADOW) buff = 54374;
+        else if (school & SPELL_SCHOOL_MASK_NATURE) buff = 54375;
+        if (buff)
+            target->CastSpell(target, buff, CastSpellExtraArgs(true).AddSpellBP0(-talent->GetAmount()));
+    }
+
+    void Register() override
+    {
+        AfterEffectAbsorb.Register(&spell_warl_nether_protection::HandleAbsorb, EFFECT_0);
+    }
+};
+
+// Azimov : -85106 - Malédiction imminente : Trait de l'ombre, Main de Gul'dan, Feu de l'âme, Incinérer
+// -> 5 / 10 / 15 % de chances de réduire de 15 s la recharge de Métamorphe (59672)
+class spell_warl_impending_doom : public AuraScript
+{
+    bool CheckProc(ProcEventInfo& eventInfo)
+    {
+        SpellInfo const* spellInfo = eventInfo.GetSpellInfo();
+        if (!spellInfo)
+            return false;
+        switch (spellInfo->Id)
+        {
+            case 686: case 71521: case 6353: case 29722:
+                break;
+            default:
+                return false;
+        }
+        int32 chance = GetId() == 85106 ? 5 : (GetId() == 85107 ? 10 : 15);
+        return roll_chance_i(chance);
+    }
+
+    void HandleProc(ProcEventInfo& /*eventInfo*/)
+    {
+        PreventDefaultAction();
+        GetTarget()->GetSpellHistory()->ModifyCooldown(59672, -15000);
+    }
+
+    void Register() override
+    {
+        DoCheckProc.Register(&spell_warl_impending_doom::CheckProc);
+        OnProc.Register(&spell_warl_impending_doom::HandleProc);
+    }
+};
+
+// Azimov : 71521 - Main de Gul'dan : Aura de pressentiment (89604 / 89605) -> enracine 2 / 3 s les ennemis à 4 m de la cible
+// (93974 / 93987). L'étourdissement 6 s plus tard n'est pas géré.
+class spell_warl_aura_of_foreboding : public SpellScript
+{
+    void HandleAfterHit()
+    {
+        Unit* caster = GetCaster();
+        Unit* victim = GetHitUnit();
+        if (!caster || !victim)
+            return;
+        uint32 root = caster->HasAura(89605) ? 93987 : (caster->HasAura(89604) ? 93974 : 0);
+        if (!root)
+            return;
+
+        std::list<Unit*> targets;
+        Trinity::AnyUnfriendlyUnitInObjectRangeCheck check(victim, caster, 4.0f);
+        Trinity::UnitListSearcher<Trinity::AnyUnfriendlyUnitInObjectRangeCheck> searcher(victim, targets, check);
+        Cell::VisitAllObjects(victim, searcher, 4.0f);
+        targets.push_back(victim);
+        targets.sort();
+        targets.unique();
+        for (Unit* u : targets)
+            if (caster->IsValidAttackTarget(u))
+                caster->AddAura(root, u);
+    }
+
+    void Register() override
+    {
+        AfterHit.Register(&spell_warl_aura_of_foreboding::HandleAfterHit);
+    }
+};
+
 void AddSC_warlock_spell_scripts()
 {
     using namespace Spells::Warlock;
+    RegisterSpellScript(spell_warl_improved_fear);
+    RegisterSpellScript(spell_warl_nether_protection);
+    RegisterSpellScript(spell_warl_impending_doom);
+    RegisterSpellScript(spell_warl_aura_of_foreboding);
     RegisterSpellScript(spell_warl_aftermath);
     RegisterSpellScript(spell_warl_bane_of_havoc);
     RegisterSpellScript(spell_warl_bane_of_havoc_tracking_aura);
