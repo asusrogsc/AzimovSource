@@ -55,6 +55,17 @@
 #include <unordered_map>
 #include <vector>
 
+// Mode « comme le dragonnet » : les sujets sont invoqués en gardiens alliés du joueur (même type d'unité
+// que ses serviteurs) et suivent avec le suivi des familiers du cœur. Azimov.Sujets.Gardien = 0 pour revenir
+// à l'ancienne invocation (créature temporaire + suivi maison).
+static bool ModeGardien()
+{
+    return sConfigMgr->GetBoolDefault("Azimov.Sujets.Gardien", true);
+}
+
+static SummonPropertiesEntry const s_sujetProps = { 0, SUMMON_CATEGORY_ALLY, 0, int32(SummonTitle::Guardian), 0, 0 };
+
+
 namespace
 {
     char const* ADDON_PREFIX = "AZSUJ";
@@ -230,7 +241,18 @@ namespace
         {
             Position pos = player->GetPosition();
             player->MovePositionToFirstCollision(pos, 2.5f, AngleFor(m.second));
-            TempSummon* sujet = player->SummonCreature(m.second, pos, TEMPSUMMON_MANUAL_DESPAWN);
+            TempSummon* sujet = nullptr;
+            if (ModeGardien())
+            {
+                SummonCreatureExtraArgs args;
+                args.SummonProperties = &s_sujetProps;
+                args.Summoner = player;
+                sujet = player->GetMap()->SummonCreature(m.second, pos, args);
+                if (sujet)
+                    sujet->SetTempSummonType(TEMPSUMMON_MANUAL_DESPAWN);   // ne disparaît pas à la mort
+            }
+            else
+                sujet = player->SummonCreature(m.second, pos, TEMPSUMMON_MANUAL_DESPAWN);
             if (!sujet)
             {
                 TC_LOG_ERROR("server.azimov", "Sujets : impossible de faire apparaître le sujet %u (SQL des sujets passé ?)", m.second);
@@ -249,7 +271,10 @@ namespace
             ApplySujetLevel(sujet, player->getLevel());
             sujet->SetFullHealth();
             sujet->SetPower(POWER_MANA, sujet->GetMaxPower(POWER_MANA));
-            sujet->GetMotionMaster()->MoveFollow(player, 2.5f, AngleFor(m.second), true, true);
+            if (ModeGardien())
+                sujet->FollowTarget(player);
+            else
+                sujet->GetMotionMaster()->MoveFollow(player, 2.5f, AngleFor(m.second), true, true);
 
             std::lock_guard<std::mutex> guard(s_lock);
             auto itr = s_groups.find(player->GetGUID().GetCounter());
@@ -517,6 +542,15 @@ struct npc_azimov_sujet : public ScriptedAI
     // transport) ; dès que le chemin redevient correct, le pathfinding normal reprend.
     void CheckNavmesh(Player* owner)
     {
+        if (ModeGardien())
+        {
+            if (_noPath)
+            {
+                me->ClearUnitState(UNIT_STATE_IGNORE_PATHFINDING);
+                _noPath = false;
+            }
+            return;
+        }
         _pathCheck += 500;
         if (_pathCheck < 1000)
             return;
@@ -631,6 +665,14 @@ struct npc_azimov_sujet : public ScriptedAI
     {
         if (me->GetVictim())
             me->AttackStop();
+
+        // Mode gardien : exactement le suivi du dragonnet / du familier
+        if (ModeGardien())
+        {
+            if (me->GetMotionMaster()->GetCurrentMovementGeneratorType() != FOLLOW_MOTION_TYPE)
+                me->FollowTarget(owner);
+            return;
+        }
 
         // Suivi « maison » : le suivi du cœur recalcule la hauteur du point visé et, sur les rampes et
         // escaliers (Salles de Foudre, Cœur-de-pierre), obtenait Z = 0 -> le sujet marchait sous la carte.
@@ -763,7 +805,7 @@ struct npc_azimov_sujet : public ScriptedAI
         // Pas de retour au point d'apparition : on retourne près du joueur
         me->CombatStop(true);
         if (Player* owner = Owner())
-            me->GetMotionMaster()->MoveFollow(owner, 2.5f, AngleFor(me->GetEntry()), true, true);
+            FollowOwner(owner);
     }
 
     void MoveInLineOfSight(Unit* /*who*/) override { }   // pas d'aggro spontanée
