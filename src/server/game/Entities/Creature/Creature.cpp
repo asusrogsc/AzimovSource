@@ -16,6 +16,7 @@
  */
 
 #include "Creature.h"
+#include "AzimovLootBeam.h"
 #include "BattlegroundMgr.h"
 #include "CellImpl.h"
 #include "CharmInfo.h"
@@ -400,6 +401,8 @@ void Creature::RemoveCorpse(bool setSpawnTime, bool destroyForNearbyPlayers)
 {
     if (getDeathState() != CORPSE)
         return;
+
+    AzimovLootBeam::Remove(this); // Azimov : rayon de butin
 
     if (m_respawnCompatibilityMode)
     {
@@ -2792,6 +2795,8 @@ void Creature::InitializeMovementSpeeds()
 
 void Creature::AllLootRemovedFromCorpse()
 {
+    AzimovLootBeam::Remove(this); // Azimov : plus rien à fouiller, on retire le rayon
+
     if (loot.loot_type != LOOT_SKINNING && !IsPet() && GetCreatureTemplate()->SkinLootId && hasLootRecipient())
         if (LootTemplates_Skinning.HaveLootFor(GetCreatureTemplate()->SkinLootId))
             SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_SKINNABLE);
