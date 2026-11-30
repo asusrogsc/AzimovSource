@@ -643,9 +643,22 @@ struct npc_azimov_sujet : public ScriptedAI
         if (me->HasUnitState(UNIT_STATE_NOT_MOVE) || me->HasUnitState(UNIT_STATE_CASTING))
             return;
 
-        float angle = owner->GetOrientation() + AngleFor(me->GetEntry());
-        float x = owner->GetPositionX() + 2.5f * std::cos(angle);
-        float y = owner->GetPositionY() + 2.5f * std::sin(angle);
+        // En file DERRIÈRE le joueur (sur le chemin qu'il vient de prendre) : sur une rampe ou une passerelle
+        // étroite, une place sur le côté tombait dans le vide dès que le joueur s'arrêtait.
+        uint32 rang;
+        float cote;
+        switch (me->GetEntry())
+        {
+            case NPC_SUJET_TANK:   rang = 0; cote =  0.0f; break;
+            case NPC_SUJET_MELEE:  rang = 1; cote =  0.6f; break;
+            case NPC_SUJET_CASTER: rang = 1; cote = -0.6f; break;
+            case NPC_SUJET_HEAL:   rang = 2; cote =  0.6f; break;
+            default:               rang = 2; cote = -0.6f; break;
+        }
+        float o = owner->GetOrientation();
+        float back = 2.0f + 1.3f * rang;
+        float x = owner->GetPositionX() - back * std::cos(o) + cote * std::cos(o + float(M_PI) / 2.0f);
+        float y = owner->GetPositionY() - back * std::sin(o) + cote * std::sin(o + float(M_PI) / 2.0f);
         float z = owner->GetPositionZ();
         if (!owner->IsWithinLOS(x, y, z + 1.0f))
         {
