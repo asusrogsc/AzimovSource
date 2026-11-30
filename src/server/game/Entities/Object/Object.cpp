@@ -1611,6 +1611,21 @@ void WorldObject::UpdateAllowedPositionZ(float x, float y, float &z, float* grou
             else
                 max_z = ground_z = GetMapHeight(x, y, z);
 
+            // Azimov : sur les escaliers et rampes (Salles de Foudre, Cœur-de-pierre…), la hauteur du navmesh
+            // peut être plus de 1,5 m sous le vrai sol : la recherche part alors sous le sol, ne trouve rien
+            // et retombe sur le sol de la grille (Z = 0) ou l'étage du dessous -> la créature marche vers le bas
+            // et passe sous la carte. On recherche une seconde fois un peu plus haut.
+            if (ground_z <= INVALID_HEIGHT || z - ground_z > 8.0f)
+            {
+                float retry = GetMap()->GetHeight(GetPhaseShift(), x, y, z + 5.0f);
+                if (retry > INVALID_HEIGHT && retry > ground_z && retry - z < 5.0f)
+                {
+                    if (max_z <= ground_z || max_z < retry)
+                        max_z = retry;
+                    ground_z = retry;
+                }
+            }
+
             if (max_z > INVALID_HEIGHT)
             {
                 // hovering units cannot go below their hover height

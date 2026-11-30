@@ -33,7 +33,9 @@
 #include "GridNotifiersImpl.h"
 #include "Group.h"
 #include "LFGMgr.h"
+#include "Chat.h"
 #include "Log.h"
+#include "MoveSpline.h"
 #include "Map.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
@@ -334,6 +336,8 @@ namespace
 }
 
 // IA commune des sujets
+static constexpr uint32 POINT_SUIVI = 0xA21;   // point de suivi des sujets
+
 struct npc_azimov_sujet : public ScriptedAI
 {
     npc_azimov_sujet(Creature* creature) : ScriptedAI(creature), _thinkTimer(500), _summonTimer(5000), _drinking(false), _statusTimer(0)
@@ -570,6 +574,28 @@ struct npc_azimov_sujet : public ScriptedAI
         }
         if (_rescueCooldown)
             _rescueCooldown = _rescueCooldown > 500 ? _rescueCooldown - 500 : 0;
+
+        // DIAGNOSTIC TEMPORAIRE (MJ seulement) : position du sujet quand il est plus bas que le joueur
+        if (owner->GetSession() && owner->GetSession()->GetSecurity() > SEC_PLAYER)
+        {
+            _diagTimer += 500;
+            float belowDiag = owner->GetPositionZ() - me->GetPositionZ();
+            if (belowDiag > 2.0f && _diagTimer >= 2000)
+            {
+                _diagTimer = 0;
+                float floorDiag = me->GetMap()->GetHeight(me->GetPhaseShift(), me->GetPositionX(), me->GetPositionY(),
+                    me->GetPositionZ() + 2.0f, true, 100.0f);
+                float floorOwner = me->GetMap()->GetHeight(owner->GetPhaseShift(), owner->GetPositionX(), owner->GetPositionY(),
+                    owner->GetPositionZ() + 2.0f, true, 100.0f);
+                G3D::Vector3 dest = me->movespline->FinalDestination();
+                ChatHandler(owner->GetSession()).PSendSysMessage(
+                    "[SujetDiag] %s Z=%.1f sol=%.1f | joueur Z=%.1f sol=%.1f | dist=%.1f chute=%u gen=%u combat=%u vol=%u spline=%u dest Z=%.1f cd=%u",
+                    me->GetName().c_str(), me->GetPositionZ(), floorDiag, owner->GetPositionZ(), floorOwner,
+                    me->GetDistance(owner), me->IsFalling() ? 1u : 0u,
+                    uint32(me->GetMotionMaster()->GetCurrentMovementGeneratorType()), me->IsInCombat() ? 1u : 0u,
+                    me->CanFly() ? 1u : 0u, me->movespline->Finalized() ? 0u : 1u, dest.z, _rescueCooldown);
+            }
+        }
         _farTime = (tooFar || underFloor) ? _farTime + 500 : 0;
         bool fight = me->IsInCombat() || owner->IsInCombat();
         uint32 threshold = underFloor ? 1500u : (fight ? 5000u : 3000u);
@@ -578,6 +604,9 @@ struct npc_azimov_sujet : public ScriptedAI
 
         _fallTime = 0;
         _rescueCooldown = 6000;
+        if (owner->GetSession() && owner->GetSession()->GetSecurity() > SEC_PLAYER)
+            ChatHandler(owner->GetSession()).PSendSysMessage("[SujetDiag] %s rappelé (%s) depuis Z=%.1f",
+                me->GetName().c_str(), underFloor ? "sous le sol" : "trop loin", me->GetPositionZ());
         if (underFloor && me->GetVictim())
             me->AttackStop();
 
@@ -603,8 +632,43 @@ struct npc_azimov_sujet : public ScriptedAI
         if (me->GetVictim())
             me->AttackStop();
 
-        if (me->GetMotionMaster()->GetCurrentMovementGeneratorType() != FOLLOW_MOTION_TYPE)
-            me->GetMotionMaster()->MoveFollow(owner, 2.5f, AngleFor(me->GetEntry()), true, true);
+        // Suivi « maison » : le suivi du cœur recalcule la hauteur du point visé et, sur les rampes et
+        // escaliers (Salles de Foudre, Cœur-de-pierre), obtenait Z = 0 -> le sujet marchait sous la carte.
+        // Ici on vise un point à côté du joueur, À SA HAUTEUR, en ligne droite quand on le voit.
+        if (me->GetMotionMaster()->GetCurrentMovementGeneratorType() == FOLLOW_MOTION_TYPE)
+        {
+            me->GetMotionMaster()->Clear();
+            _followValid = false;
+        }
+        if (me->HasUnitState(UNIT_STATE_NOT_MOVE) || me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+
+        float angle = owner->GetOrientation() + AngleFor(me->GetEntry());
+        float x = owner->GetPositionX() + 2.5f * std::cos(angle);
+        float y = owner->GetPositionY() + 2.5f * std::sin(angle);
+        float z = owner->GetPositionZ();
+        if (!owner->IsWithinLOS(x, y, z + 1.0f))
+        {
+            x = owner->GetPositionX();
+            y = owner->GetPositionY();
+        }
+
+        float d2 = me->GetExactDist2d(x, y);
+        float dz = std::fabs(me->GetPositionZ() - z);
+        if (d2 < 1.5f && dz < 3.0f)
+            return;   // arrivé
+
+        bool moved = !_followValid || std::fabs(_followX - x) > 1.0f || std::fabs(_followY - y) > 1.0f || std::fabs(_followZ - z) > 1.0f;
+        if (!moved && me->HasUnitState(UNIT_STATE_ROAMING_MOVE))
+            return;
+        _followX = x; _followY = y; _followZ = z; _followValid = true;
+
+        float speed = std::max(owner->GetSpeed(MOVE_RUN), me->GetSpeed(MOVE_RUN));
+        if (d2 > 8.0f)
+            speed *= 1.3f;
+
+        bool straight = dz < 8.0f && me->IsWithinLOSInMap(owner);
+        me->GetMotionMaster()->MovePoint(POINT_SUIVI, x, y, z, !straight, speed);
     }
 
     void Engage(Unit* enemy)
@@ -806,8 +870,7 @@ struct npc_azimov_sujet : public ScriptedAI
             ClaimForOwner(enemy);
             if (!HealSomeone(party, 85.0f) && me->IsWithinDistInMap(enemy, 30.0f))
                 me->CastSpell(enemy, SPELL_SMITE, CastSpellExtraArgs().AddSpellBP0(ScaledAmount(me, 1.0f, "Azimov.Sujets.Degats")));
-            if (me->GetMotionMaster()->GetCurrentMovementGeneratorType() != FOLLOW_MOTION_TYPE)
-                me->GetMotionMaster()->MoveFollow(owner, 6.0f, AngleFor(me->GetEntry()));
+            FollowOwner(owner);
             return;
         }
 
@@ -859,12 +922,15 @@ private:
     uint32 _summonTimer;
     uint32 _ability1 = 0;  // délai des techniques de mêlée (ms)
     uint32 _ability2 = 3000;
+    uint32 _diagTimer = 0;       // diagnostic temporaire
     uint32 _rescueCooldown = 0;  // après un sauvetage, 6 s sans nouvelle détection « sous le sol »
     uint32 _fallTime = 0;  // depuis combien de temps (ms) le sujet est en chute
     uint32 _farTime = 0;   // depuis combien de temps (ms) le sujet est trop loin du joueur
     uint32 _pathCheck = 0;       // vérification du navmesh (ms)
     bool _noPath = false;        // pathfinding coupé par CheckNavmesh
     bool _drinking;
+    float _followX = 0.0f, _followY = 0.0f, _followZ = 0.0f;  // dernier point de suivi demandé
+    bool _followValid = false;
     uint32 _statusTimer;
 };
 
