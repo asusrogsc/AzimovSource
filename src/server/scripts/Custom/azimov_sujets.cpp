@@ -246,7 +246,7 @@ namespace
             ApplySujetLevel(sujet, player->getLevel());
             sujet->SetFullHealth();
             sujet->SetPower(POWER_MANA, sujet->GetMaxPower(POWER_MANA));
-            sujet->GetMotionMaster()->MoveFollow(player, 2.5f, AngleFor(m.second));
+            sujet->GetMotionMaster()->MoveFollow(player, 2.5f, AngleFor(m.second), true, true);
 
             std::lock_guard<std::mutex> guard(s_lock);
             auto itr = s_groups.find(player->GetGUID().GetCounter());
@@ -532,7 +532,7 @@ struct npc_azimov_sujet : public ScriptedAI
                 else if (below > 4.0f && me->GetDistance2d(owner) < 30.0f && !me->IsWithinLOSInMap(owner))
                     underFloor = true;
                 // Tombé du balcon / de la corniche dans une salle ouverte (ligne de vue conservée)
-                else if (below > 6.0f && me->GetDistance2d(owner) < 30.0f)
+                else if (below > 3.5f && me->GetDistance2d(owner) < 30.0f)
                     underFloor = true;
             }
             _fallTime = (me->IsFalling() && _rescueCooldown == 0) ? _fallTime + 500 : 0;
@@ -575,7 +575,7 @@ struct npc_azimov_sujet : public ScriptedAI
             me->AttackStop();
 
         if (me->GetMotionMaster()->GetCurrentMovementGeneratorType() != FOLLOW_MOTION_TYPE)
-            me->GetMotionMaster()->MoveFollow(owner, 2.5f, AngleFor(me->GetEntry()));
+            me->GetMotionMaster()->MoveFollow(owner, 2.5f, AngleFor(me->GetEntry()), true, true);
     }
 
     void Engage(Unit* enemy)
@@ -657,7 +657,7 @@ struct npc_azimov_sujet : public ScriptedAI
         // Pas de retour au point d'apparition : on retourne près du joueur
         me->CombatStop(true);
         if (Player* owner = Owner())
-            me->GetMotionMaster()->MoveFollow(owner, 2.5f, AngleFor(me->GetEntry()));
+            me->GetMotionMaster()->MoveFollow(owner, 2.5f, AngleFor(me->GetEntry()), true, true);
     }
 
     void MoveInLineOfSight(Unit* /*who*/) override { }   // pas d'aggro spontanée
