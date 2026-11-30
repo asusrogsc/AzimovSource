@@ -37,6 +37,7 @@
 #include "Map.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
+#include "PathGenerator.h"
 #include "Pet.h"
 #include "Player.h"
 #include "ScriptedCreature.h"
@@ -506,8 +507,36 @@ struct npc_azimov_sujet : public ScriptedAI
     // L'écart doit durer 3 s hors combat, 5 s en combat (un simple dénivelé ou un joueur qui court devant
     // ne doit pas le faire clignoter). Jamais pendant que le joueur est sur un transport en mouvement.
     // Appelé à chaque réflexion, en combat aussi (boss du Donjon d'Utgarde : sujets passés hors de la carte).
+    // Salles de Foudre & co : la plateforme où se tient le joueur manque dans le navmesh (mmaps), le chemin
+    // calculé vers lui finit à l'étage du dessous (jusqu'à 35 m plus bas) et le sujet y descend. Dans ce cas
+    // on coupe le pathfinding du sujet : il se déplace en ligne droite à la hauteur du joueur (comme sur un
+    // transport) ; dès que le chemin redevient correct, le pathfinding normal reprend.
+    void CheckNavmesh(Player* owner)
+    {
+        _pathCheck += 500;
+        if (_pathCheck < 1000)
+            return;
+        _pathCheck = 0;
+
+        if (owner->GetTransport() || owner->IsFalling() || owner->IsFlying() || me->GetDistance(owner) > 60.0f)
+            return;
+
+        if (_noPath)
+            me->ClearUnitState(UNIT_STATE_IGNORE_PATHFINDING);
+
+        PathGenerator path(me);
+        path.CalculatePath(owner->GetPositionX(), owner->GetPositionY(), owner->GetPositionZ(), false);
+        G3D::Vector3 const& end = path.GetActualEndPosition();
+        bool bad = (path.GetPathType() & PATHFIND_NOPATH) || owner->GetPositionZ() - end.z > 3.0f;
+
+        _noPath = bad;
+        if (_noPath)
+            me->AddUnitState(UNIT_STATE_IGNORE_PATHFINDING);
+    }
+
     bool RejoinIfStuck(Player* owner)
     {
+        CheckNavmesh(owner);
         bool tooFar = false;
         bool underFloor = false;
         if (!owner->GetTransport() && !_drinking)
@@ -833,6 +862,8 @@ private:
     uint32 _rescueCooldown = 0;  // après un sauvetage, 6 s sans nouvelle détection « sous le sol »
     uint32 _fallTime = 0;  // depuis combien de temps (ms) le sujet est en chute
     uint32 _farTime = 0;   // depuis combien de temps (ms) le sujet est trop loin du joueur
+    uint32 _pathCheck = 0;       // vérification du navmesh (ms)
+    bool _noPath = false;        // pathfinding coupé par CheckNavmesh
     bool _drinking;
     uint32 _statusTimer;
 };
