@@ -93,7 +93,9 @@ namespace
                                   // sont l'effet 1 -> la valeur imposée remplaçait le ralentissement et les dégâts restaient ~100
         SPELL_THUNDER_CLAP = 6343,  // Coup de tonnerre (tank, zone 8 m, dégâts = effet 0)
         SPELL_SHIELD_SLAM  = 23922, // Heurt de bouclier (tank, dégâts = effet 1)
-        SPELL_HEROIC_STRIKE = 78,   // Frappe héroïque (Kael, dégâts = effet 0)
+        SPELL_HEROIC_STRIKE = 78,   // Frappe héroïque (n'est plus utilisée : dégâts recalculés sur la PA -> ~8 dégâts)
+        SPELL_SINISTER_NPC  = 71145, // Attaque pernicieuse (version PNJ, dégâts = effet 0, sans points de combo)
+        SPELL_EVISCERATE_NPC = 60008, // Éviscération (version PNJ, dégâts = effet 0, sans points de combo)
         SPELL_LIGHTNING = 403,    // Éclair (dégâts imposés)
         SPELL_SMITE     = 585,    // Châtiment (dégâts imposés)
         SPELL_DRINK     = 430,    // Boisson (visuel : le sujet s'assoit et boit)
@@ -965,10 +967,19 @@ struct npc_azimov_sujet : public ScriptedAI
                 _ability2 = 6000;
             }
         }
-        else if (me->GetEntry() == NPC_SUJET_MELEE && !_ability1)
+        else if (me->GetEntry() == NPC_SUJET_MELEE)
         {
-            me->CastSpell(enemy, SPELL_HEROIC_STRIKE, CastSpellExtraArgs(true).AddSpellBP0(ScaledAmount(me, 1.5f, "Azimov.Sujets.Degats")));
-            _ability1 = 4000;
+            // Kael (voleur) : Attaque pernicieuse toutes les 3 s, Éviscération toutes les 10 s
+            if (!_ability2)
+            {
+                me->CastSpell(enemy, SPELL_EVISCERATE_NPC, CastSpellExtraArgs(true).AddSpellBP0(ScaledAmount(me, 3.5f, "Azimov.Sujets.Degats")));
+                _ability2 = 10000;
+            }
+            else if (!_ability1)
+            {
+                me->CastSpell(enemy, SPELL_SINISTER_NPC, CastSpellExtraArgs(true).AddSpellBP0(ScaledAmount(me, 1.4f, "Azimov.Sujets.Degats")));
+                _ability1 = 3000;
+            }
         }
     }
 
