@@ -1921,9 +1921,29 @@ class spell_dk_blood_caked_strike : public SpellScript
 
 }
 
+// Azimov : Combat impitoyable (49024 / 49538, icône 2656) : le cœur ne gérait que Toucher de glace et Rafale hurlante.
+// Ajout pour Anéantissement (49020 / 66198) et Frappe de givre (49143 / 66196) : +6/12 % sous 35 % de vie.
+class spell_dk_merciless_combat : public SpellScript
+{
+    void CalculateDamage(Unit* victim, int32& /*damage*/, int32& /*flatMod*/, float& pctMod)
+    {
+        if (!victim || victim->GetHealthPct() >= 35.0f)
+            return;
+
+        if (AuraEffect const* merciless = GetCaster()->GetDummyAuraEffect(SPELLFAMILY_DEATHKNIGHT, 2656, EFFECT_0))
+            AddPct(pctMod, merciless->GetAmount());
+    }
+
+    void Register() override
+    {
+        CalcDamage.Register(&spell_dk_merciless_combat::CalculateDamage);
+    }
+};
+
 void AddSC_deathknight_spell_scripts()
 {
     using namespace Spells::DeathKnight;
+    RegisterSpellScript(spell_dk_merciless_combat);
     RegisterSpellScript(spell_dk_anti_magic_shell);
     RegisterSpellScript(spell_dk_anti_magic_zone);
     RegisterSpellScript(spell_dk_army_of_the_dead);

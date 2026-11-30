@@ -268,9 +268,18 @@ class spell_hun_disengage : public SpellScript
         return SPELL_CAST_OK;
     }
 
+    // Azimov : À toute allure (83558 / 83560, effet 1 = +15 / 30 % de vitesse) : buff 83559 après Désengagement
+    void HandleAfterCast()
+    {
+        Unit* caster = GetCaster();
+        if (AuraEffect const* posthaste = caster->GetAuraEffectOfRankedSpell(83558, EFFECT_1))
+            caster->CastSpell(caster, 83559, CastSpellExtraArgs(TRIGGERED_FULL_MASK).AddSpellBP0(posthaste->GetAmount()));
+    }
+
     void Register() override
     {
         OnCheckCast.Register(&spell_hun_disengage::CheckCast);
+        AfterCast.Register(&spell_hun_disengage::HandleAfterCast);
     }
 };
 
@@ -1534,9 +1543,55 @@ class spell_hun_explosive_shot : public AuraScript
 };
 }
 
+// Azimov : -19578 - Engagement spirituel : le talent ne posait jamais l'aura de familier 19579 (rang 1) / 24529 (rang 2)
+// (soin périodique du chasseur et du familier + soins reçus augmentés)
+class spell_hun_spirit_bond : public AuraScript
+{
+    uint32 GetBondSpell() const { return GetId() == 19578 ? 19579 : 24529; }
+
+    void HandleApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        GetTarget()->CastSpell(GetTarget(), GetBondSpell(), true);
+    }
+
+    void HandleRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        GetTarget()->RemoveAurasDueToSpell(GetBondSpell());
+    }
+
+    void Register() override
+    {
+        AfterEffectApply.Register(&spell_hun_spirit_bond::HandleApply, EFFECT_0, SPELL_AURA_DUMMY, AURA_EFFECT_HANDLE_REAL);
+        AfterEffectRemove.Register(&spell_hun_spirit_bond::HandleRemove, EFFECT_0, SPELL_AURA_DUMMY, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
+// Azimov : 82661 - Aspect du renard : la focalisation reçue quand on est touché n'était pas codée.
+// Effet 0 du DBC (2) + Union avec la Nature (82682/82683/82684, effet 1 = +1/2/3) -> Dynamiser 82716
+class spell_hun_aspect_of_the_fox : public AuraScript
+{
+    void HandleProc(AuraEffect const* aurEff, ProcEventInfo& /*eventInfo*/)
+    {
+        PreventDefaultAction();
+        Unit* target = GetTarget();
+        int32 focus = aurEff->GetAmount();
+        if (AuraEffect const* oneWithNature = target->GetAuraEffectOfRankedSpell(82682, EFFECT_1))
+            focus += oneWithNature->GetAmount();
+        if (focus > 0)
+            target->CastSpell(target, 82716, CastSpellExtraArgs(TRIGGERED_FULL_MASK).AddSpellBP0(focus));
+    }
+
+    void Register() override
+    {
+        OnEffectProc.Register(&spell_hun_aspect_of_the_fox::HandleProc, EFFECT_0, SPELL_AURA_DUMMY);
+    }
+};
+
 void AddSC_hunter_spell_scripts()
 {
     using namespace Spells::Hunter;
+    RegisterSpellScript(spell_hun_spirit_bond);
+    RegisterSpellScript(spell_hun_aspect_of_the_fox);
     RegisterSpellScript(spell_hun_aimed_shot);
     RegisterSpellScript(spell_hun_ancient_hysteria);
     RegisterSpellScript(spell_hun_arcane_shot);
