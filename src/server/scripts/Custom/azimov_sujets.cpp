@@ -520,23 +520,27 @@ struct npc_azimov_sujet : public ScriptedAI
             //  - aucun sol trouvé sous lui (vide sous la carte),
             //  - ou plus de 4 m sous le joueur, proche, sans ligne de vue,
             //  - ou il tombe depuis plus de 2 s.
-            if (!owner->IsFalling() && dist < 60.0f)
+            // Jamais juste après un sauvetage (sinon boucle de téléportation = sujets qui clignotent),
+            // ni quand le sujet est déjà à côté du joueur.
+            float below = owner->GetPositionZ() - me->GetPositionZ();
+            if (_rescueCooldown == 0 && !owner->IsFalling() && dist > 5.0f && dist < 60.0f && below > 2.0f)
             {
                 float floor = me->GetMap()->GetHeight(me->GetPhaseShift(), me->GetPositionX(), me->GetPositionY(),
                     me->GetPositionZ() + 2.0f, true, 100.0f);
                 if (floor <= INVALID_HEIGHT)
                     underFloor = true;
-                else if (owner->GetPositionZ() - me->GetPositionZ() > 4.0f && me->GetDistance2d(owner) < 30.0f
-                    && !me->IsWithinLOSInMap(owner))
+                else if (below > 4.0f && me->GetDistance2d(owner) < 30.0f && !me->IsWithinLOSInMap(owner))
                     underFloor = true;
                 // Tombé du balcon / de la corniche dans une salle ouverte (ligne de vue conservée)
-                else if (owner->GetPositionZ() - me->GetPositionZ() > 6.0f && me->GetDistance2d(owner) < 30.0f)
+                else if (below > 6.0f && me->GetDistance2d(owner) < 30.0f)
                     underFloor = true;
             }
-            _fallTime = me->IsFalling() ? _fallTime + 500 : 0;
+            _fallTime = (me->IsFalling() && _rescueCooldown == 0) ? _fallTime + 500 : 0;
             if (_fallTime >= 2000)
                 underFloor = true;
         }
+        if (_rescueCooldown)
+            _rescueCooldown = _rescueCooldown > 500 ? _rescueCooldown - 500 : 0;
         _farTime = (tooFar || underFloor) ? _farTime + 500 : 0;
         bool fight = me->IsInCombat() || owner->IsInCombat();
         uint32 threshold = underFloor ? 1500u : (fight ? 5000u : 3000u);
@@ -544,6 +548,7 @@ struct npc_azimov_sujet : public ScriptedAI
             return false;
 
         _fallTime = 0;
+        _rescueCooldown = 6000;
         if (underFloor && me->GetVictim())
             me->AttackStop();
 
@@ -825,6 +830,7 @@ private:
     uint32 _summonTimer;
     uint32 _ability1 = 0;  // délai des techniques de mêlée (ms)
     uint32 _ability2 = 3000;
+    uint32 _rescueCooldown = 0;  // après un sauvetage, 6 s sans nouvelle détection « sous le sol »
     uint32 _fallTime = 0;  // depuis combien de temps (ms) le sujet est en chute
     uint32 _farTime = 0;   // depuis combien de temps (ms) le sujet est trop loin du joueur
     bool _drinking;
