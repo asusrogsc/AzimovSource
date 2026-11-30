@@ -90,6 +90,16 @@ inline float GetVelocity(Unit* owner, Unit* target, bool catchUp)
     return velocity;
 }
 
+// Azimov : la destination calculée tombe à un étage inférieur (bord de balcon, pont, corniche sans navmesh)
+// alors que la cible est au sol -> on suit la cible elle-même au lieu de sauter dans le vide.
+static void KeepOnTargetFloor(Unit* target, Position& dest)
+{
+    if (target->IsFalling() || target->IsFlying() || target->GetTransport())
+        return;
+    if (target->GetPositionZ() - dest.GetPositionZ() > 3.0f)
+        dest.Relocate(target->GetPositionX(), target->GetPositionY(), target->GetPositionZ());
+}
+
 static void ApplyCatchUpMod(Unit* owner, Position dest, float& velocity)
 {
     float distance = owner->GetExactDist2d(dest);
@@ -254,6 +264,7 @@ bool FollowMovementGenerator::Update(Unit* owner, uint32 diff)
             {
                 Position pos = target->GetPosition();
                 target->MovePositionToFirstCollision(pos, _distance, _angle);
+                KeepOnTargetFloor(target, pos);
 
                 Movement::MoveSplineInit init (owner);
                 if (_faceTarget)
@@ -352,6 +363,7 @@ void FollowMovementGenerator::LaunchMovement(Unit* owner)
         float distance = target->GetExactDist2d(dest);
         dest = target->GetPosition();
         target->MovePositionToFirstCollision(dest, distance, relativeAngle);
+        KeepOnTargetFloor(target, dest);
     }
 
     Movement::MoveSplineInit init(owner);

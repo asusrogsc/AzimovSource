@@ -509,16 +509,43 @@ struct npc_azimov_sujet : public ScriptedAI
     bool RejoinIfStuck(Player* owner)
     {
         bool tooFar = false;
+        bool underFloor = false;
         if (!owner->GetTransport() && !_drinking)
         {
             float dz = std::fabs(me->GetPositionZ() - owner->GetPositionZ());
             float dist = me->GetDistance(owner);
             tooFar = dist > 60.0f || (dz > 15.0f && me->GetDistance2d(owner) < 25.0f && !owner->IsFalling());
+
+            // Sujet passé sous le sol (Salles de Foudre, ponts, plateformes…) :
+            //  - aucun sol trouvé sous lui (vide sous la carte),
+            //  - ou plus de 4 m sous le joueur, proche, sans ligne de vue,
+            //  - ou il tombe depuis plus de 2 s.
+            if (!owner->IsFalling() && dist < 60.0f)
+            {
+                float floor = me->GetMap()->GetHeight(me->GetPhaseShift(), me->GetPositionX(), me->GetPositionY(),
+                    me->GetPositionZ() + 2.0f, true, 100.0f);
+                if (floor <= INVALID_HEIGHT)
+                    underFloor = true;
+                else if (owner->GetPositionZ() - me->GetPositionZ() > 4.0f && me->GetDistance2d(owner) < 30.0f
+                    && !me->IsWithinLOSInMap(owner))
+                    underFloor = true;
+                // Tombé du balcon / de la corniche dans une salle ouverte (ligne de vue conservée)
+                else if (owner->GetPositionZ() - me->GetPositionZ() > 6.0f && me->GetDistance2d(owner) < 30.0f)
+                    underFloor = true;
+            }
+            _fallTime = me->IsFalling() ? _fallTime + 500 : 0;
+            if (_fallTime >= 2000)
+                underFloor = true;
         }
-        _farTime = tooFar ? _farTime + 500 : 0;
+        _farTime = (tooFar || underFloor) ? _farTime + 500 : 0;
         bool fight = me->IsInCombat() || owner->IsInCombat();
-        if (_farTime < (fight ? 5000u : 3000u))
+        uint32 threshold = underFloor ? 1500u : (fight ? 5000u : 3000u);
+        if (_farTime < threshold)
             return false;
+
+        _fallTime = 0;
+        if (underFloor && me->GetVictim())
+            me->AttackStop();
 
         _farTime = 0;
         // À la hauteur exacte du joueur : MovePositionToFirstCollision recalculait le sol et, dans les donjons
@@ -798,6 +825,7 @@ private:
     uint32 _summonTimer;
     uint32 _ability1 = 0;  // délai des techniques de mêlée (ms)
     uint32 _ability2 = 3000;
+    uint32 _fallTime = 0;  // depuis combien de temps (ms) le sujet est en chute
     uint32 _farTime = 0;   // depuis combien de temps (ms) le sujet est trop loin du joueur
     bool _drinking;
     uint32 _statusTimer;
