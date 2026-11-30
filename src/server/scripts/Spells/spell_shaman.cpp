@@ -1779,9 +1779,72 @@ class spell_sha_clearcasting : public AuraScript
 };
 }
 
+// Azimov : 57994 - Cisaille de vent : Vents aguerris (16086 / 16544) n'était pas codé.
+// Interruption réussie -> bonus de résistance à l'école du sort interrompu (97618-97622), montant selon le niveau (moitié au rang 1).
+class spell_sha_wind_shear_seasoned_winds : public SpellScript
+{
+    void RememberCast(SpellEffIndex /*effIndex*/)
+    {
+        _school = 0;
+        _spellId = 0;
+        if (Unit* target = GetHitUnit())
+            for (CurrentSpellTypes type : { CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL })
+                if (Spell* spell = target->GetCurrentSpell(type))
+                {
+                    _school = spell->GetSpellInfo()->GetSchoolMask();
+                    _spellId = spell->GetSpellInfo()->Id;
+                    break;
+                }
+    }
+
+    void HandleAfterHit()
+    {
+        Unit* caster = GetCaster();
+        Unit* target = GetHitUnit();
+        if (!caster || !target || !_spellId)
+            return;
+
+        // toujours en train de lancer le même sort -> pas interrompu
+        for (CurrentSpellTypes type : { CURRENT_GENERIC_SPELL, CURRENT_CHANNELED_SPELL })
+            if (Spell* spell = target->GetCurrentSpell(type))
+                if (spell->GetSpellInfo()->Id == _spellId)
+                    return;
+
+        Aura const* talent = caster->GetAuraOfRankedSpell(16086);
+        if (!talent)
+            return;
+
+        uint32 buff = 0;
+        if (_school & SPELL_SCHOOL_MASK_FIRE)        buff = 97618;
+        else if (_school & SPELL_SCHOOL_MASK_FROST)  buff = 97619;
+        else if (_school & SPELL_SCHOOL_MASK_NATURE) buff = 97620;
+        else if (_school & SPELL_SCHOOL_MASK_ARCANE) buff = 97621;
+        else if (_school & SPELL_SCHOOL_MASK_SHADOW) buff = 97622;
+        if (!buff)
+            return;
+
+        int32 level = caster->getLevel();
+        int32 amount = level <= 70 ? level : (level <= 80 ? level + (level - 70) * 5 : level + (level - 70) * 5 + (level - 80) * 7);
+        if (talent->GetId() == 16086)
+            amount /= 2;
+
+        caster->CastSpell(caster, buff, CastSpellExtraArgs(TRIGGERED_FULL_MASK).AddSpellBP0(amount));
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget.Register(&spell_sha_wind_shear_seasoned_winds::RememberCast, EFFECT_0, SPELL_EFFECT_INTERRUPT_CAST);
+        AfterHit.Register(&spell_sha_wind_shear_seasoned_winds::HandleAfterHit);
+    }
+
+    uint32 _school = 0;
+    uint32 _spellId = 0;
+};
+
 void AddSC_shaman_spell_scripts()
 {
     using namespace Spells::Shaman;
+    RegisterSpellScript(spell_sha_wind_shear_seasoned_winds);
     RegisterSpellScript(spell_sha_ancestral_awakening);
     RegisterSpellScript(spell_sha_ancestral_awakening_proc);
     RegisterSpellScript(spell_sha_ancestral_healing);
