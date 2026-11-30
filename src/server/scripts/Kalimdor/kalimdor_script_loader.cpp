@@ -143,6 +143,7 @@ void AddSC_boss_lord_rhyolith();
 void AddSC_boss_majordomo_staghelm();
 void AddSC_boss_ragnaros_firelands();
 void AddSC_boss_shannox();                   // Azimov : porté d'AshamaneCore
+void AddSC_boss_bethtilac();                 // Azimov : porté d'AshamaneCore
 
 void AddSC_ashenvale();
 void AddSC_azuremyst_isle();
@@ -303,6 +304,7 @@ void AddKalimdorScripts()
     AddSC_boss_majordomo_staghelm();
     AddSC_boss_ragnaros_firelands();
     AddSC_boss_shannox();
+    AddSC_boss_bethtilac();
 
     AddSC_ashenvale();
     AddSC_azuremyst_isle();

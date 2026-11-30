@@ -53,6 +53,7 @@ enum FLDataTypes
     DATA_DREADFLAME_CONTROLLER,
     DATA_CENARIUS,
     DATA_MAGMA_KNOCKBACK,
+    DATA_SHANNOX_TRASH_KILLED, // Azimov : adds tués dans les zones de Shannox
 };
 
 enum FLCreatureIds

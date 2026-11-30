@@ -24,6 +24,8 @@
 #include "firelands.h"
 #include "InstanceScript.h"
 #include "Map.h"
+#include <algorithm>
+#include <sstream>
 
 namespace Firelands
 {
@@ -102,6 +104,13 @@ enum Events
 Position const MajordomoStaghelmSpawnPosition   = { 570.2274f, -61.82986f,  90.42272f, 3.1415927f };
 Position const MajordomoStaghelmRespawnPosition = { 523.4965f, -61.987846f, 83.94701f, 3.1415927f };
 
+// Azimov : Shannox apparaît quand assez d'adds ont été tués dans ses zones
+Position const ShannoxSpawnPosition = { -174.85141f, -301.9227f, 57.909206f, 1.536032f };
+uint32 const ShannoxTrashRequired = 20; // nombre d'adds à tuer (modifiable)
+uint32 const ShannoxAreas[] = { 5764, 5765, 5766, 5771, 5791, 5821 };
+uint32 const NPC_SHANNOX_RIPLIMB  = 53694;
+uint32 const NPC_SHANNOX_RAGEFACE = 53695;
+
 class instance_firelands : public InstanceMapScript
 {
     public:
@@ -109,7 +118,7 @@ class instance_firelands : public InstanceMapScript
 
         struct instance_firelands_InstanceScript : public InstanceScript
         {
-            instance_firelands_InstanceScript(InstanceMap* map) : InstanceScript(map), _firstRagnarosSpawn(true)
+            instance_firelands_InstanceScript(InstanceMap* map) : InstanceScript(map), _firstRagnarosSpawn(true), _shannoxTrashKilled(0), _shannoxSummoned(false)
             {
                 SetHeaders(DataHeader);
                 SetBossNumber(EncounterCount);
@@ -129,6 +138,49 @@ class instance_firelands : public InstanceMapScript
                 InstanceScript::Load(data);
                 if (GetBossState(DATA_MAJORDOMO_STAGHELM) != DONE)
                     instance->SummonCreature(BOSS_MAJORDOMO_STAGHELM, MajordomoStaghelmSpawnPosition);
+                TrySummonShannox();
+            }
+
+            void ReadSaveDataMore(std::istringstream& data) override
+            {
+                data >> _shannoxTrashKilled;
+            }
+
+            void WriteSaveDataMore(std::ostringstream& data) override
+            {
+                data << _shannoxTrashKilled << ' ';
+            }
+
+            void TrySummonShannox()
+            {
+                if (_shannoxSummoned || _shannoxTrashKilled < ShannoxTrashRequired || GetBossState(DATA_SHANNOX) == DONE)
+                    return;
+
+                _shannoxSummoned = true;
+                instance->SummonCreature(BOSS_SHANNOX, ShannoxSpawnPosition);
+            }
+
+            void CountShannoxTrash(Creature* creature)
+            {
+                if (_shannoxSummoned || GetBossState(DATA_SHANNOX) == DONE)
+                    return;
+                if (creature->IsSummon() || !creature->GetSpawnId())
+                    return;
+                switch (creature->GetEntry())
+                {
+                    case BOSS_SHANNOX:
+                    case NPC_SHANNOX_RIPLIMB:
+                    case NPC_SHANNOX_RAGEFACE:
+                        return;
+                    default:
+                        break;
+                }
+                if (std::find(std::begin(ShannoxAreas), std::end(ShannoxAreas), creature->GetAreaId()) == std::end(ShannoxAreas))
+                    return;
+
+                ++_shannoxTrashKilled;
+                SaveToDB();
+                TrySummonShannox();
             }
 
             void OnCreatureCreate(Creature* creature) override
@@ -168,6 +220,8 @@ class instance_firelands : public InstanceMapScript
             {
                 if (!unit->IsCreature())
                     return;
+
+                CountShannoxTrash(unit->ToCreature());
 
                 switch (unit->GetEntry())
                 {
@@ -235,6 +289,8 @@ class instance_firelands : public InstanceMapScript
                 {
                     case DATA_FIRST_RAGNAROS_SPAWN:
                         return uint8(_firstRagnarosSpawn);
+                    case DATA_SHANNOX_TRASH_KILLED:
+                        return _shannoxTrashKilled;
                 }
 
                 return 0;
@@ -276,6 +332,8 @@ class instance_firelands : public InstanceMapScript
 
         private:
             bool _firstRagnarosSpawn;
+            uint32 _shannoxTrashKilled;
+            bool _shannoxSummoned;
             EventMap _events;
             GuidVector _splittingBlowGUIDs;
             GuidVector _magmaGUIDs;

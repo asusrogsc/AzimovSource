@@ -183,6 +183,21 @@ Position const DogOffset[2] =
     { -145.179f, 184.976f, 46.168f, 3.34f }  // Rageface
 };
 
+// Patrouille en boucle : point d'apparition, points .gps relevés en jeu, puis retour au départ
+Position const ShannoxPatrol[] =
+{
+    { -174.85141f, -301.92270f, 57.909206f },
+    { -205.37508f, -219.89580f, 54.416191f },
+    { -263.58206f, -153.24693f, 51.838982f },
+    { -318.65356f,  -53.95564f, 46.157623f },
+    { -318.57095f,   64.61957f, 46.158669f },
+    { -194.20815f,  164.64806f, 46.799908f },
+    {   16.20749f,  171.24602f, 46.159447f },
+    {  -61.05356f,  -63.12384f, 57.597881f },
+    {  -71.79469f,  -87.29095f, 56.839954f },
+};
+uint32 const POINT_PATROL = 100;
+
 static Creature* GetShannox(Creature* me)
 {
     if (InstanceScript* instance = me->GetInstanceScript())
@@ -215,6 +230,8 @@ struct boss_shannox : public BossAI
         _ragefaceDead = false;
         _frenzy = false;
         _areas.fill(false);
+        _patrolIndex = 0;
+        _patrolTimer = 3000;
 
         // les chiens accompagnent Shannox, à gauche et à droite
         if (Creature* riplimb = me->SummonCreature(NPC_RIPLIMB, me->GetNearPosition(5.0f, float(M_PI) / 2)))
@@ -237,6 +254,32 @@ struct boss_shannox : public BossAI
     {
         if (attacker == me)
             damage = 0;
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type == POINT_MOTION_TYPE && id >= POINT_PATROL && !me->IsInCombat())
+            _patrolTimer = 1000;
+    }
+
+    void UpdatePatrol(uint32 diff)
+    {
+        if (!_patrolTimer)
+            return;
+        if (_patrolTimer > diff)
+        {
+            _patrolTimer -= diff;
+            return;
+        }
+        _patrolTimer = 0;
+
+        uint8 const count = uint8(std::size(ShannoxPatrol));
+        if (count < 2)
+            return;
+        _patrolIndex = uint8((_patrolIndex + 1) % count);
+
+        me->SetWalk(true);
+        me->GetMotionMaster()->MovePoint(POINT_PATROL + _patrolIndex, ShannoxPatrol[_patrolIndex]);
     }
 
     void DoAction(int32 action) override
@@ -273,6 +316,8 @@ struct boss_shannox : public BossAI
     void JustEngagedWith(Unit* who) override
     {
         BossAI::JustEngagedWith(who);
+        _patrolTimer = 0;
+        me->SetWalk(false);
         Talk(SAY_AGGRO);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me);
         PullDogs();
@@ -343,6 +388,9 @@ struct boss_shannox : public BossAI
 
     void UpdateAI(uint32 diff) override
     {
+        if (!me->IsInCombat())
+            UpdatePatrol(diff);
+
         if (!UpdateVictim())
             return;
 
@@ -428,6 +476,8 @@ struct boss_shannox : public BossAI
 
 private:
     std::array<bool, 5> _areas;
+    uint8 _patrolIndex = 0;
+    uint32 _patrolTimer = 0;
     bool _intro;
     bool _riplimbDead;
     bool _ragefaceDead;
