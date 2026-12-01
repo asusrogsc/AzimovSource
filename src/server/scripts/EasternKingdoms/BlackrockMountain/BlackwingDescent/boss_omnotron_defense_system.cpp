@@ -23,6 +23,7 @@
 #include "SpellAuraEffects.h"
 #include "PassiveAI.h"
 #include "Player.h"
+#include <list>
 #include "SpellMgr.h"
 #include "InstanceScript.h"
 #include "ObjectAccessor.h"
@@ -345,6 +346,23 @@ struct boss_omnotron_defense_system : public BossAI
                             instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, golem);
 
                     RemoveDebuffsFromRaid();
+
+                    // Azimov : fin de combat propre. Lord Victor Nefarius (héroïque) et les invocations des golems
+                    // restaient en combat avec le raid -> joueurs bloqués « en combat » après la victoire.
+                    summons.DespawnAll();
+                    for (uint32 entry : { uint32(NPC_LORD_VICTOR_NEFARIUS_OMNOTRON), uint32(NPC_POISON_PUDDLE), uint32(NPC_POISON_BOMB),
+                                          uint32(NPC_CHEMICAL_CLOUD), uint32(NPC_POWER_GENERATOR) })
+                    {
+                        std::list<Creature*> leftovers;
+                        me->GetCreatureListWithEntryInGrid(leftovers, entry, 250.f);
+                        for (Creature* c : leftovers)
+                            c->DespawnOrUnsummon();
+                    }
+                    instance->instance->DoOnPlayers([](Player* player)
+                    {
+                        if (!player->IsGameMaster())
+                            player->CombatStop(true);
+                    });
                 }
                 break;
             case ACTION_SAY_ACQUIRING_TARGET:
