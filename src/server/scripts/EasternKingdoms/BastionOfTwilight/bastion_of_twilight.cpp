@@ -16,6 +16,7 @@
 */
 
 #include "InstanceScript.h"
+#include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "ScriptMgr.h"
 #include "ScriptedCreature.h"
@@ -32,6 +33,7 @@
 #include "VMapManager2.h"
 #include "bastion_of_twilight.h"
 
+#include <list>
 #include <vector>
 
 namespace BastionOfTwilight
@@ -117,13 +119,35 @@ private:
 enum ChogallEvent
 {
     // Texts
-    SAY_HALFUS_INTRO = 0,
-    SAY_HALFUS_DEAD  = 1
+    SAY_HALFUS_INTRO    = 0,
+    SAY_HALFUS_DEAD     = 1,
+    SAY_BROTHERS_CHAOS  = 2,
+    SAY_BROTHERS_TO_ME  = 3,
+    SAY_WHEAT_CHAFF     = 4,
+
+    // Azimov : evenement des Elus apres Halfus
+    NPC_CHOSEN_WARRIOR  = 46951,
+    NPC_CHOSEN_SEER     = 46952,
+
+    EVENT_CHOGALL_CALL  = 1,
+    EVENT_CHOGALL_CHECK = 2,
+    EVENT_CHOGALL_LEAVE = 3
 };
 
-struct npc_bot_chogall final : public NullCreatureAI
+static constexpr float CHOGALL_EVENT_START_RANGE = 45.f;
+static constexpr float CHOGALL_CHOSEN_RANGE      = 80.f;
+
+struct npc_bot_chogall final : public ScriptedAI
 {
-    npc_bot_chogall(Creature* creature) : NullCreatureAI(creature) { }
+    npc_bot_chogall(Creature* creature) : ScriptedAI(creature), _step(0) { }
+
+    void InitializeAI() override
+    {
+        me->SetReactState(REACT_PASSIVE);
+    }
+
+    void AttackStart(Unit* /*who*/) override { }
+    void JustEngagedWith(Unit* /*who*/) override { }
 
     void DoAction(int32 action) override
     {
@@ -139,6 +163,96 @@ struct npc_bot_chogall final : public NullCreatureAI
                 break;
         }
     }
+
+    // Apres la mort de Halfus : un joueur approche -> Cho'gall harangue ses Elus et les envoie au combat.
+    void MoveInLineOfSight(Unit* who) override
+    {
+        if (_step != 0 || !who || who->GetTypeId() != TYPEID_PLAYER || !who->IsAlive())
+            return;
+
+        if (who->ToPlayer()->IsGameMaster() || !me->IsWithinDistInMap(who, CHOGALL_EVENT_START_RANGE))
+            return;
+
+        InstanceScript* instance = me->GetInstanceScript();
+        if (!instance || instance->GetBossState(DATA_HALFUS_WYRMBREAKER) != DONE)
+            return;
+
+        _step = 1;
+        _targetGUID = who->GetGUID();
+        Talk(SAY_BROTHERS_CHAOS);
+        _events.ScheduleEvent(EVENT_CHOGALL_CALL, 12s);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _events.Update(diff);
+
+        while (uint32 eventId = _events.ExecuteEvent())
+        {
+            switch (eventId)
+            {
+                case EVENT_CHOGALL_CALL:
+                {
+                    Talk(SAY_BROTHERS_TO_ME);
+                    _step = 2;
+
+                    Player* target = ObjectAccessor::GetPlayer(*me, _targetGUID);
+                    if (!target || !target->IsAlive() || !me->IsWithinDistInMap(target, CHOGALL_CHOSEN_RANGE * 2))
+                        target = me->SelectNearestPlayer(CHOGALL_CHOSEN_RANGE * 2);
+
+                    std::list<Creature*> chosen;
+                    me->GetCreatureListWithEntryInGrid(chosen, NPC_CHOSEN_WARRIOR, CHOGALL_CHOSEN_RANGE);
+                    me->GetCreatureListWithEntryInGrid(chosen, NPC_CHOSEN_SEER, CHOGALL_CHOSEN_RANGE);
+                    for (Creature* c : chosen)
+                    {
+                        if (!c->IsAlive())
+                            continue;
+                        _chosenGUIDs.push_back(c->GetGUID());
+                        if (target && !c->IsInCombat() && c->IsAIEnabled())
+                            c->AI()->AttackStart(target);
+                    }
+
+                    _events.ScheduleEvent(EVENT_CHOGALL_CHECK, 2s);
+                    break;
+                }
+                case EVENT_CHOGALL_CHECK:
+                {
+                    bool anyAlive = false;
+                    for (ObjectGuid const& guid : _chosenGUIDs)
+                        if (Creature* c = ObjectAccessor::GetCreature(*me, guid))
+                            if (c->IsAlive())
+                            {
+                                anyAlive = true;
+                                // Elu revenu a sa place sans combattre (groupe mort / sorti) : on le relance
+                                if (!c->IsInCombat() && c->IsAIEnabled())
+                                    if (Player* p = c->SelectNearestPlayer(60.f))
+                                        c->AI()->AttackStart(p);
+                            }
+
+                    if (anyAlive)
+                        _events.Repeat(2s);
+                    else
+                    {
+                        Talk(SAY_WHEAT_CHAFF);
+                        _step = 3;
+                        _events.ScheduleEvent(EVENT_CHOGALL_LEAVE, 8s);
+                    }
+                    break;
+                }
+                case EVENT_CHOGALL_LEAVE:
+                    me->DespawnOrUnsummon();
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
+
+private:
+    EventMap _events;
+    uint8 _step;
+    ObjectGuid _targetGUID;
+    std::vector<ObjectGuid> _chosenGUIDs;
 };
 
 enum EvolvedDrakonaar
