@@ -53,6 +53,7 @@
 #include "PartyPackets.h"
 #include "PathGenerator.h"
 #include "Pet.h"
+#include "AzimovForge.h"
 #include "PhasingHandler.h"
 #include "Player.h"
 #include "QuestDef.h"
@@ -1402,6 +1403,11 @@ void Spell::DoCreateItem(uint32 /*i*/, uint32 itemtype)
 
     /* == profession specialization handling over == */
 
+    // Azimov : Forge à la fabrication (objet à l'unité qui a des variantes)
+    bool const azForgeable = num_to_add == 1 && AzimovForge::HasVariants(newitemid);
+    if (azForgeable)
+        newitemid = AzimovForge::Roll(newitemid);
+
 
     // can the player store the new item?
     ItemPosCountVec dest;
@@ -1448,6 +1454,8 @@ void Spell::DoCreateItem(uint32 /*i*/, uint32 itemtype)
 
         // send info to the client
         player->SendNewItem(pItem, num_to_add, true, bgType == 0);
+        if (azForgeable)
+            AzimovForge::Announce(player, pItem);
 
         if (Guild* guild = player->GetGuild())
         {

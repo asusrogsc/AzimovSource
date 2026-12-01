@@ -11,6 +11,9 @@
  */
 
 #include "ScriptMgr.h"
+#include "CellImpl.h"
+#include "GameObject.h"
+#include "GridNotifiersImpl.h"
 #include "InstanceScript.h"
 #include "Map.h"
 #include "MotionMaster.h"
@@ -240,6 +243,15 @@ struct boss_sinestra final : public BossAI
         Talk(SAY_DEATH);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         CleanupEncounter(false);
+
+        // Coffre(s) de l'antre : cachés en base (spawntimesecs négatif), ils apparaissent à la mort de Sinestra
+        std::list<GameObject*> chests;
+        Trinity::GameObjectInRangeCheck check(me->GetPositionX(), me->GetPositionY(), me->GetPositionZ(), 150.f);
+        Trinity::GameObjectListSearcher<Trinity::GameObjectInRangeCheck> searcher(me, chests, check);
+        Cell::VisitGridObjects(me, searcher, 150.f);
+        for (GameObject* chest : chests)
+            if (chest->GetGoType() == GAMEOBJECT_TYPE_CHEST && !chest->isSpawned())
+                instance->DoRespawnGameObject(chest->GetGUID(), 7 * DAY);
     }
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override

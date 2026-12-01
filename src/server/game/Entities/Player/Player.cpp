@@ -21785,6 +21785,13 @@ void Player::InitDisplayIds()
 inline bool Player::_StoreOrEquipNewItem(uint32 vendorslot, uint32 item, uint32 count, uint8 bag, uint8 slot, int64 price, ItemTemplate const* pProto, Creature* pVendor, VendorItem const* crItem, bool bStore)
 {
     uint32 stacks = count / pProto->GetBuyCount();
+
+    // Azimov : Forge à l'achat (objet à l'unité qui a des variantes). Pas de remboursement possible
+    // pour ces objets, sinon on pourrait acheter / rembourser jusqu'à obtenir « Béni par Azimov ».
+    bool const azForgeable = count == 1 && AzimovForge::HasVariants(item);
+    if (azForgeable)
+        item = AzimovForge::Roll(item);
+
     ItemPosCountVec vDest;
     uint16 uiDest = 0;
     InventoryResult msg = bStore ?
@@ -21832,11 +21839,13 @@ inline bool Player::_StoreOrEquipNewItem(uint32 vendorslot, uint32 item, uint32 
         data << uint32(count);
         SendDirectMessage(&data);
         SendNewItem(it, count, true, false, false);
+        if (azForgeable)
+            AzimovForge::Announce(this, it);
 
         if (!bStore)
             AutoUnequipOffhandIfNeed();
 
-        if (pProto->GetFlags() & ITEM_FLAG_ITEM_PURCHASE_RECORD && crItem->ExtendedCost && pProto->GetMaxStackSize() == 1)
+        if (!azForgeable && pProto->GetFlags() & ITEM_FLAG_ITEM_PURCHASE_RECORD && crItem->ExtendedCost && pProto->GetMaxStackSize() == 1)
         {
             it->SetFlag(ITEM_FIELD_FLAGS, ITEM_FIELD_FLAG_REFUNDABLE);
             it->SetRefundRecipient(GetGUID().GetCounter());

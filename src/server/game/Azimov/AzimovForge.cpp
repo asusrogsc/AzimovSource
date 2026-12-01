@@ -128,6 +128,14 @@ uint32 AzimovForge::Roll(uint32 itemId)
     return itemId;
 }
 
+bool AzimovForge::HasVariants(uint32 itemId)
+{
+    if (!sConfigMgr->GetBoolDefault("Azimov.Forge.Enable", true))
+        return false;
+    EnsureLoaded();
+    return sVariants.find(itemId) != sVariants.end();
+}
+
 uint8 AzimovForge::GetTier(uint32 itemId)
 {
     EnsureLoaded();
@@ -137,8 +145,16 @@ uint8 AzimovForge::GetTier(uint32 itemId)
 
 void AzimovForge::OnItemReceived(Player* player, Item* item, bool received, bool created)
 {
-    // seulement le butin (ni achat, ni création, ni récompense de quête)
+    // seulement le butin ici (l'achat et la fabrication appellent Announce eux-mêmes)
     if (!player || !item || received || created)
+        return;
+
+    Announce(player, item);
+}
+
+void AzimovForge::Announce(Player* player, Item* item)
+{
+    if (!player || !item)
         return;
 
     uint8 tier = GetTier(item->GetEntry());
