@@ -24,6 +24,7 @@
 #include "Map.h"
 #include "ObjectMgr.h"
 #include "PassiveAI.h"
+#include "Player.h"
 #include "ScriptMgr.h"
 #include "ScriptedCreature.h"
 #include "SpellAuras.h"
@@ -276,6 +277,16 @@ class TeleportAfterFallEvent : public BasicEvent
         bool Execute(uint64 /*time*/, uint32 /*diff*/)
         {
             _owner->NearTeleportTo(HeroicTeleportPos);
+
+            // Azimov : les joueurs tombent avec le plancher -> déposés dans l'antre de Sinestra (pas de mort par chute)
+            uint8 i = 0;
+            _owner->GetMap()->DoOnPlayers([&i](Player* player)
+            {
+                float angle = float(i++) * 0.6f;
+                player->NearTeleportTo(HeroicTeleportPos.GetPositionX() + std::cos(angle) * 4.f,
+                    HeroicTeleportPos.GetPositionY() + std::sin(angle) * 4.f,
+                    HeroicTeleportPos.GetPositionZ() + 1.f, HeroicTeleportPos.GetOrientation());
+            });
             return true;
         }
 

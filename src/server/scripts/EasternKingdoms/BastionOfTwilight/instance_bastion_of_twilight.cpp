@@ -291,8 +291,11 @@ class instance_bastion_of_twilight final : public InstanceMapScript
                                 portalCount++;
                         return portalCount;
                     }
-                    case DATA_FULL_HEROIC_ID:
-                        return false;
+                    case DATA_FULL_HEROIC_ID: // Azimov : accès à Sinestra si les 3 premiers boss sont tombés dans ce raid héroïque
+                        return instance->IsHeroic()
+                            && GetBossState(DATA_HALFUS_WYRMBREAKER) == DONE
+                            && GetBossState(DATA_THERALION_AND_VALIONA) == DONE
+                            && GetBossState(DATA_ASCENDANT_COUNCIL) == DONE;
                     case DATA_ACTIVE_DRAGON_FLAGS:
                         return _activeDragonFlags;
                     default:
