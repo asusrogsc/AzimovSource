@@ -1,11 +1,12 @@
 /*
  * This file is part of the TrinityCore Project. See AUTHORS for copyright.
  * GPL version 2 or (at your option) any later version; see COPYING.
- * AzimovSource adaptation, revised encounter implementation (Beth'tilac RC1).
+ * AzimovSource adaptation, revised encounter implementation (Beth'tilac RC1.1 hotfix).
  * See MECANIQUES_ET_SOURCES.md for timings, deliberate fallbacks and limits.
  */
 
 #include "ScriptMgr.h"
+#include "AzimovLootBeam.h"
 #include "firelands.h"
 #include "bethtilac_mechanics.h"
 #include "Containers.h"
@@ -162,6 +163,18 @@ void BethFlight(Creature* creature, bool enabled)
     else
         creature->ClearUnitState(UNIT_STATE_IGNORE_PATHFINDING);
 }
+// A completed ascent is a surface state, not an indefinite flying animation.
+// Keep this boss-only: spinners, drones and filament carriers still need their
+// own flight transitions. No chasing across the canopy is introduced here.
+void BethStandOnSurface(Creature* creature)
+{
+    BethFlight(creature, false);
+    creature->SetFall(false);
+    // The core's automatic animation update is skipped for dead creatures and
+    // can be skipped when a movement flag already has its requested value.
+    creature->SetPlayHoverAnim(false);
+    creature->SetAnimTier(AnimTier::Ground);
+}
 void BethRemovePlayerAura(Creature* source, uint32 spell)
 {
     for (MapReference const& ref : source->GetMap()->GetPlayers())
@@ -295,9 +308,9 @@ struct boss_bethtilac : BossAI
     {
         _movementWatch = 0;
         _phase = B_WEB;
-        BethFlight(me, true); // Stationary at the canopy; no terrain-height chase.
         me->GetMotionMaster()->Clear();
         me->GetMotionMaster()->MoveIdle();
+        BethStandOnSurface(me); // Stationary on the web, but in the ground animation tier.
         me->SetPower(POWER_MANA, BM::BossEnergy);
         events.ScheduleEvent(B_EVENT_SPINNERS, 6000);
         events.ScheduleEvent(B_EVENT_DRONE, 40000);
@@ -332,7 +345,7 @@ struct boss_bethtilac : BossAI
     {
         _phase = B_GROUND;
         _movementWatch = 0;
-        BethFlight(me, false);
+        BethStandOnSurface(me);
         me->SetReactState(REACT_AGGRESSIVE);
         me->SetPower(POWER_MANA, 0);
         events.ScheduleEvent(B_EVENT_FLARE, 6000);
@@ -421,9 +434,42 @@ struct boss_bethtilac : BossAI
         BethFlight(me, true);
         BossAI::EnterEvadeMode(why);
     }
+    void RecoverCorpse(bool diedAboveGround)
+    {
+        // JustDied is invoked after Unit::Kill has created the real corpse and
+        // assigned its loot. Reposition that SAME object, never spawn a copy or
+        // postpone death to force a fake health-based phase-two transition.
+        me->StopMoving();
+        me->GetMotionMaster()->Clear();
+        me->GetMotionMaster()->MoveIdle();
+        BethStandOnSurface(me);
+        if (!diedAboveGround || !BethInRoom(me))
+            return;
+
+        // Search BELOW the canopy, at the already-used phase-two landing point.
+        // A top-down height query from WebZ would just find the web again.
+        float ground = me->GetMap()->GetHeight(me->GetPhaseShift(), BethGround.GetPositionX(),
+            BethGround.GetPositionY(), BM::GroundZ + 10.0f, true, 25.0f);
+        if (!std::isfinite(ground) || ground < 50.0f || ground > 95.0f)
+            ground = BM::GroundZ;
+        AzimovLootBeam::Remove(me);
+        me->NearTeleportTo(BethGround.GetPositionX(), BethGround.GetPositionY(), ground + 0.1f,
+            BethGround.GetOrientation());
+        // This fork creates a separate GO beam before JustDied. Refresh its
+        // position from the existing loot; this function does NOT reroll loot.
+        AzimovLootBeam::OnLootGenerated(me);
+    }
     void JustDied(Unit* /*killer*/) override
     {
+        // Preserve the transit state before switching to idle: a lethal hit
+        // during the lower half of a descent can occur below WebThreshold.
+        bool const diedAboveGround = BethOnWeb(me) || _phase == B_ASCENDING || _phase == B_DESCENDING;
         _phase = B_IDLE;
+        _movementWatch = _devastationWatch = 0;
+        _finishDevastation = false;
+        events.Reset();
+        _waveRemaining = _broodRemaining = _waveMask = 0;
+        RecoverCorpse(diedAboveGround);
         CleanupPlayers();
         CleanupSummons();
         RecoverLocalPlayers();
