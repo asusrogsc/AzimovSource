@@ -5,6 +5,7 @@
 #include "alysrazor_mechanics.h"
 #include "AzimovLootBeam.h"
 #include "GameObject.h"
+#include "Chat.h"
 #include "ObjectMgr.h"
 #include "Spell.h"
 #include "SpellAuraEffects.h"
@@ -12,6 +13,8 @@
 #include <algorithm>
 #include <array>
 #include <set>
+#include <sstream>
+#include <string>
 #include <vector>
 
 namespace Firelands::AlysrazorCombat
@@ -222,6 +225,99 @@ struct boss_alysrazor_combat : public BossAI
     uint8 flightIndex = 0, wormBatches = 0, airCycles = 0, normalPasses = 0;
     bool firstAir = true, sweeping = false, cleaning = false;
     ObjectGuid restartPlayer;
+    // RC1.1 diagnostic: no dependence on the server's logger routing.
+    ObjectGuid diagnosticPlayer;
+    std::string resetCause;
+    std::vector<std::string> startupIssues;
+
+    static char const* PhaseName(Phase value)
+    {
+        switch (value)
+        {
+            case Phase::Ready: return "Ready"; case Phase::Arrival: return "Arrival";
+            case Phase::Air: return "Air"; case Phase::StormWarning: return "StormWarning";
+            case Phase::Storm: return "Storm"; case Phase::Tornadoes: return "Tornadoes";
+            case Phase::Landing: return "Landing"; case Phase::Burnout: return "Burnout";
+            case Phase::Ignited: return "Ignited"; case Phase::Dead: return "Dead";
+        }
+        return "Unknown";
+    }
+    static char const* EvadeName(EvadeReason why)
+    {
+        switch (why)
+        {
+            case EVADE_REASON_NO_HOSTILES: return "NO_HOSTILES";
+            case EVADE_REASON_BOUNDARY: return "BOUNDARY";
+            case EVADE_REASON_NO_PATH: return "NO_PATH";
+            case EVADE_REASON_SEQUENCE_BREAK: return "SEQUENCE_BREAK";
+            case EVADE_REASON_OTHER: return "OTHER";
+        }
+        return "UNKNOWN";
+    }
+    bool DiagnosticRecipient(Player* p) const
+    {
+        if (!p || !p->IsInWorld() || !p->GetSession() || p->GetMap() != me->GetMap())
+            return false;
+        // Keep the initiator informed even if death/phasing caused eligibility
+        // to be lost. Other encounters get no global/world chat broadcast.
+        if (p->GetGUID() == diagnosticPlayer) return true;
+        if (!me->IsInPhase(p)) return false;
+        if (InArena(p)) return true;
+        Creature* intro = ObjectAccessor::GetCreature(*me,controller);
+        return intro && p->GetExactDist(&intro->GetHomePosition()) <= Intro::AudienceRadius;
+    }
+    void Diagnostic(std::string const& text) const
+    {
+        for (auto const& reference : me->GetMap()->GetPlayers())
+            if (Player* p = reference.GetSource())
+                if (DiagnosticRecipient(p)) ChatHandler(p->GetSession()).SendSysMessage(text.c_str(),true);
+    }
+    void ReportReset(EvadeReason why) const
+    {
+        unsigned eligible = 0, present = 0;
+        for (auto const& reference : me->GetMap()->GetPlayers())
+            if (Player* p = reference.GetSource())
+                if (p->IsInWorld()) { ++present; if (Eligible(me,p)) ++eligible; }
+        std::ostringstream line;
+        line << "[ALYS RC1.1] RESET cause=" << (resetCause.empty() ? "core_or_unspecified" : resetCause)
+             << " evade=" << EvadeName(why) << " phase=" << PhaseName(phase)
+             << " mode=" << (me->GetMap()->Is25ManRaid() ? "25" : "10") << (IsHeroic() ? "H" : "N")
+             << " running=" << running << " players=" << eligible << '/' << present
+             << " energy=" << me->GetPower(POWER_MANA);
+        Diagnostic(line.str());
+        TC_LOG_ERROR("scripts","%s",line.str().c_str());
+        line.str(""); line.clear();
+        line << "[ALYS RC1.1] POSITION=" << me->GetPositionX() << ',' << me->GetPositionY() << ',' << me->GetPositionZ()
+             << " point=" << movePoint << " watchdog_ms=" << moveWatch;
+        if (movePoint)
+            line << " destination=" << moveDestination.GetPositionX() << ',' << moveDestination.GetPositionY() << ',' << moveDestination.GetPositionZ();
+        Diagnostic(line.str());
+        TC_LOG_ERROR("scripts","%s",line.str().c_str());
+        if (why == EVADE_REASON_NO_HOSTILES)
+            for (auto const& reference : me->GetMap()->GetPlayers())
+                if (Player* p = reference.GetSource())
+                    if (DiagnosticRecipient(p))
+                    {
+                        std::ostringstream self;
+                        self << "[ALYS RC1.1] SELF alive=" << p->IsAlive() << " gm=" << p->IsGameMaster()
+                             << " arena=" << InArena(p) << " same_phase=" << me->IsInPhase(p)
+                             << " position=" << p->GetPositionX() << ',' << p->GetPositionY() << ',' << p->GetPositionZ();
+                        ChatHandler(p->GetSession()).SendSysMessage(self.str().c_str(),true);
+                    }
+        // Report every failed startup check in one attempt, not just the first.
+        for (std::string const& issue : startupIssues)
+        {
+            std::string const text = "[ALYS RC1.1] CHECK " + issue;
+            Diagnostic(text);
+            TC_LOG_ERROR("scripts","%s",text.c_str());
+        }
+    }
+    void Abort(EvadeReason why, std::string const& cause)
+    {
+        if (phase == Phase::Dead || cleaning) return;
+        resetCause = cause;
+        EnterEvadeMode(why);
+    }
 
     uint32 GetData(uint32 id) const override
     {
@@ -286,6 +382,9 @@ struct boss_alysrazor_combat : public BossAI
     }
     void Reset() override
     {
+        resetCause.clear();
+        startupIssues.clear();
+        diagnosticPlayer.Clear();
         running = false;
         phase = Phase::Ready;
         StopFlight();
@@ -310,6 +409,7 @@ struct boss_alysrazor_combat : public BossAI
     }
     bool ContractsReady()
     {
+        startupIssues.clear();
         for (uint32 id : {uint32(OpeningFirestorm),uint32(HeroicFirestorm),uint32(Molting),uint32(BlazingClaw),
             uint32(FeatherBuff),uint32(FeatherBar),uint32(Wings),uint32(WingsLaunch),uint32(PowerVisual),uint32(PowerBuff),
             uint32(Razor),uint32(CloudVisual),uint32(Burnout),uint32(Spark),uint32(Ignited),uint32(Ignition),uint32(FullPower),
@@ -320,24 +420,27 @@ struct boss_alysrazor_combat : public BossAI
             uint32(Cataclysm),uint32(MeteorImpact),uint32(MeteorVisual),uint32(BoulderVisual),uint32(VolcanicFire),uint32(Berserk),uint32(FallSafety)})
             if (!sSpellMgr->GetSpellInfo(id) || !sSpellMgr->GetSpellInfo(DifficultySpell(me,id)))
             {
-                TC_LOG_ERROR("scripts","Alysrazor Combat RC1: missing spell %u; refusing encounter.",id);
-                return false;
+                startupIssues.push_back("SPELL_MISSING base=" + std::to_string(id)
+                    + " difficulty=" + std::to_string(DifficultySpell(me,id)));
             }
-        if (!sObjectMgr->GetScriptId("npc_alysrazor_combat_add")) return false;
+        uint32 const addScript = sObjectMgr->GetScriptId("npc_alysrazor_combat_add");
+        if (!addScript) startupIssues.push_back("SCRIPT_ID_MISSING npc_alysrazor_combat_add");
         for (uint32 id : {uint32(Feather),uint32(PowerRing),uint32(Cloud),uint32(Worm),uint32(Mother),uint32(Egg),
             uint32(Hatchling),uint32(Initiate),uint32(Brushfire),uint32(Clawshaper),uint32(Vortex),uint32(Tornado),
             uint32(Herald),uint32(Meteor),uint32(Volcano)})
         {
             CreatureTemplate const* ct = sObjectMgr->GetCreatureTemplate(id);
             if (!ct || (id == Volcano ? (ct->ScriptID != 0 || !ct->AIName.empty())
-                : ct->ScriptID != sObjectMgr->GetScriptId("npc_alysrazor_combat_add")))
+                : ct->ScriptID != addScript))
             {
-                TC_LOG_ERROR("scripts","Alysrazor Combat RC1: missing/wrong add binding %u; refusing encounter.",id);
-                return false;
+                startupIssues.push_back("ADD_BINDING entry=" + std::to_string(id)
+                    + " actualScriptId=" + (ct ? std::to_string(ct->ScriptID) : "MISSING_TEMPLATE")
+                    + " expectedScriptId=" + std::to_string(id == Volcano ? 0u : addScript)
+                    + " AIName=" + (ct ? ct->AIName : "MISSING_TEMPLATE"));
             }
         }
         if (!sObjectMgr->GetGameObjectTemplate(MeteorRock))
-            return false;
+            startupIssues.push_back("GO_TEMPLATE_MISSING entry=" + std::to_string(MeteorRock));
         for (auto const& hook : std::array<std::pair<uint32,char const*>,10>{{
             {HeroicFirestormDamage,"spell_alys_combat_firestorm"}, {Molting,"spell_alys_combat_molting"},
             {PowerBuff,"spell_alys_combat_power"}, {GushingWound,"spell_alys_combat_wound"},
@@ -346,16 +449,16 @@ struct boss_alysrazor_combat : public BossAI
             {FeatherBuff,"spell_alys_combat_feather_cleanup"}, {Wings,"spell_alys_combat_wings_cleanup"}}})
             if (!HookReady(me,hook.first,hook.second))
             {
-                TC_LOG_ERROR("scripts","Alysrazor Combat RC1: missing/disabled hook %s for %u; refusing encounter.",hook.second,DifficultySpell(me,hook.first));
-                return false;
+                startupIssues.push_back("HOOK_MISSING_OR_DISABLED spell=" + std::to_string(DifficultySpell(me,hook.first))
+                    + " base=" + std::to_string(hook.first) + " script=" + hook.second);
             }
         for (uint32 id : {98463u,99558u,99274u,99275u,99427u,99336u,99816u,99794u,98885u})
             if (!HookReady(me,id,"spell_alys_combat_hazard_targets"))
             {
-                TC_LOG_ERROR("scripts","Alysrazor Combat RC1: hazard target hook missing for %u.",DifficultySpell(me,id));
-                return false;
+                startupIssues.push_back("HOOK_MISSING_OR_DISABLED spell=" + std::to_string(DifficultySpell(me,id))
+                    + " base=" + std::to_string(id) + " script=spell_alys_combat_hazard_targets");
             }
-        return true;
+        return startupIssues.empty();
     }
     void IsSummonedBy(Unit* summoner) override
     {
@@ -368,12 +471,14 @@ struct boss_alysrazor_combat : public BossAI
             return;
         }
         controller = owner->GetGUID();
+        if (Player* p = PickPlayer(me,true)) diagnosticPlayer = p->GetGUID();
         me->setActive(true);
         phase = Phase::Arrival;
         Intro::SayLine(me,240,"I serve a new master now, mortals!",24426);
         Position p = Center;
         p.m_positionZ = 70.0f;
         Move(ArrivalPoint,p,24.0f);
+        Diagnostic("[ALYS RC1.1] ARRIVEE initiale lancee. Version de diagnostic active.");
     }
     void SetGUID(ObjectGuid const& guid, int32 id) override
     {
@@ -387,14 +492,18 @@ struct boss_alysrazor_combat : public BossAI
             if (Eligible(me,p) && !p->IsInCombat())
             {
                 phase = Phase::Arrival;
-                me->SetVisible(true);
-                Position entry = Intro::EmergencePosition;
-                me->NearTeleportTo(entry);
+                diagnosticPlayer = p->GetGUID();
+                // Configure the hidden actor first. Do not reveal its old
+                // grounded reset position before teleport/flight packets.
+                me->SetVisible(false);
                 SetFlying(me,true);
+                me->NearTeleportTo(Intro::EmergencePosition);
                 Position pnt = Center;
                 pnt.m_positionZ = 70.0f;
                 Move(ArrivalPoint,pnt,24.0f);
                 summons.DespawnEntry(Feather);
+                me->SetVisible(true); // RC1.1: reveal only after retry preparation
+                Diagnostic("[ALYS RC1.1] RELANCE preparee : position et vol avant affichage.");
             }
         restartPlayer.Clear();
     }
@@ -402,9 +511,10 @@ struct boss_alysrazor_combat : public BossAI
     {
         if (!player || running || !instance || instance->GetBossState(DATA_ALYSRAZOR) == DONE)
             return;
+        diagnosticPlayer = player->GetGUID();
         if (!ContractsReady())
         {
-            EnterEvadeMode(EVADE_REASON_OTHER);
+            Abort(EVADE_REASON_OTHER,"startup_contracts");
             return;
         }
         Attackable(me);
@@ -418,6 +528,7 @@ struct boss_alysrazor_combat : public BossAI
         _JustEngagedWith(who);
         if (!running || !instance || instance->GetBossState(DATA_ALYSRAZOR) != IN_PROGRESS)
             return;
+        Diagnostic("[ALYS RC1.1] COMBAT engage. Ouverture Firestorm puis calendrier aerien.");
         CleanupPlayers(true);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE,me);
         me->CastSpell(me,ZeroRegen,true);
@@ -454,7 +565,7 @@ struct boss_alysrazor_combat : public BossAI
         if (!summon)
         {
             TC_LOG_ERROR("scripts","Alysrazor Combat RC1: failed add %u; check templates/bindings.",entry);
-            if (running) EnterEvadeMode(EVADE_REASON_OTHER);
+            if (running) Abort(EVADE_REASON_OTHER,"add_spawn_failed entry=" + std::to_string(entry));
         }
         return summon;
     }
@@ -462,8 +573,12 @@ struct boss_alysrazor_combat : public BossAI
     {
         if (phase == Phase::Dead || cleaning)
             return;
+        ReportReset(why); // snapshot BEFORE Ready/teleport erase the failing state
+        resetCause.clear();
+        startupIssues.clear();
         running = false; // latch BEFORE despawns/cancelled casts can callback
         phase = Phase::Ready;
+        me->SetVisible(false); // RC1.1: hide BEFORE grounded reset teleport
         StopFlight();
         _EnterEvadeMode(why);
         Cleanup();
@@ -480,7 +595,6 @@ struct boss_alysrazor_combat : public BossAI
         Passive(me);
         SetFlying(me,false);
         SetCombatMovement(false);
-        me->SetVisible(false);
         me->setActive(true);
         retry = 2000; // allow queued UnSummon removals before replacement feather
         noPlayers = M::NoPlayersGrace;
@@ -635,7 +749,7 @@ struct boss_alysrazor_combat : public BossAI
         else
         {
             TC_LOG_ERROR("scripts","Alysrazor Combat RC1: meteor cover GO 208966 unavailable; reset rather than unblockable Firestorm.");
-            EnterEvadeMode(EVADE_REASON_OTHER);
+            Abort(EVADE_REASON_OTHER,"meteor_cover_summon_failed entry=208966");
         }
     }
     void MovementInform(uint32 type, uint32 point) override
@@ -649,7 +763,7 @@ struct boss_alysrazor_combat : public BossAI
                 if (phase == Phase::Arrival)
                 {
                     if (Player* p = PickPlayer(me,true)) Begin(p);
-                    else EnterEvadeMode(EVADE_REASON_NO_HOSTILES);
+                    else Abort(EVADE_REASON_NO_HOSTILES,"no_eligible_player_at_arrival");
                 }
                 break;
             case FlightPoint: FlyNext(); break;
@@ -786,7 +900,7 @@ struct boss_alysrazor_combat : public BossAI
                 break;
             case EvStormCast:
                 if (phase != Phase::StormWarning) break;
-                if (me->GetExactDist(&StormPosition) > 3.0f) { EnterEvadeMode(EVADE_REASON_NO_PATH); break; }
+                if (me->GetExactDist(&StormPosition) > 3.0f) { Abort(EVADE_REASON_NO_PATH,"storm_position_not_reached"); break; }
                 StopFlight();
                 phase = Phase::Storm;
                 for (auto const& guid : summons)
@@ -856,11 +970,11 @@ struct boss_alysrazor_combat : public BossAI
         if (movePoint && M::Expired(moveWatch,diff))
         {
             TC_LOG_ERROR("scripts","Alysrazor Combat RC1: movement %u timed out; safe reset.",movePoint);
-            EnterEvadeMode(EVADE_REASON_NO_PATH);
+            Abort(EVADE_REASON_NO_PATH,"boss_movement_timeout");
             return;
         }
         if (PickPlayer(me)) noPlayers = M::NoPlayersGrace;
-        else if (M::Expired(noPlayers,diff)) { EnterEvadeMode(EVADE_REASON_NO_HOSTILES); return; }
+        else if (M::Expired(noPlayers,diff)) { Abort(EVADE_REASON_NO_HOSTILES,"no_eligible_player_5s"); return; }
         if (!running) return;
         if (berserk && M::Expired(berserk,diff)) me->CastSpell(me,Berserk,true);
         if (phase == Phase::Burnout || phase == Phase::Ignited)
@@ -882,7 +996,7 @@ struct boss_alysrazor_combat : public BossAI
             else if (M::Expired(powerWatch,diff))
             {
                 TC_LOG_ERROR("scripts","Alysrazor Combat RC1: native power aura did not advance; check DBC, refusing fabricated energy.");
-                EnterEvadeMode(EVADE_REASON_OTHER);
+                Abort(EVADE_REASON_OTHER,"native_power_stalled");
                 return;
             }
         }
@@ -1325,7 +1439,8 @@ struct npc_alysrazor_combat_add : public ScriptedAI
             // Interrupted spline callbacks are not arrivals; no egg/split shortcut.
             moving = false;
             TC_LOG_ERROR("scripts","Alysrazor Combat RC1: add %u movement failed.",me->GetEntry());
-            if (me->GetEntry() == Mother || me->GetEntry() == Tornado) boss->EnterEvadeMode(EVADE_REASON_NO_PATH);
+            if (me->GetEntry() == Mother || me->GetEntry() == Tornado)
+                boss->Abort(EVADE_REASON_NO_PATH,"add_movement_timeout entry=" + std::to_string(me->GetEntry()));
             else { ReleaseImprint(); me->DespawnOrUnsummon(); }
             return;
         }
@@ -1372,11 +1487,11 @@ struct npc_alysrazor_combat_add : public ScriptedAI
         {
             case Egg:
                 if (step++ == 0) { me->CastSpell(me,EggExplosion,false); timer = 8000; }
-                else boss->EnterEvadeMode(EVADE_REASON_OTHER);
+                else boss->Abort(EVADE_REASON_OTHER,"egg_cast_timeout");
                 break;
             case Herald:
                 if (step++ == 0) { me->CastSpell(me,Cataclysm,false); timer = 8000; }
-                else boss->EnterEvadeMode(EVADE_REASON_OTHER);
+                else boss->Abort(EVADE_REASON_OTHER,"herald_cast_timeout");
                 break;
             case Initiate:
                 if (me->HasUnitState(UNIT_STATE_CASTING)) { timer = 300; break; }
