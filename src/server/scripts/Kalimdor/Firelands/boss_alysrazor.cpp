@@ -20,6 +20,7 @@
 #include "Containers.h"
 #include "DBCStores.h"
 #include "firelands.h"
+#include "alysrazor_intro.h"
 #include "GridNotifiersImpl.h"
 #include "MotionMaster.h"
 #include "MoveSplineInit.h"
@@ -678,6 +679,7 @@ class spell_alysrazor_fieroblast : public SpellScriptLoader
 
 void AddSC_boss_alysrazor()
 {
+    Firelands::AlysrazorIntro::RegisterIntroScripts();
     using namespace Firelands;
     using namespace Firelands::Alysrazor;
     new npc_harbinger_of_flame();
