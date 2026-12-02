@@ -670,6 +670,42 @@ void LFGMgr::JoinLfg(Player* player, uint8 roles, LfgDungeonSet& dungeons, const
 
    @param[in]     guid Player or group guid
 */
+// Azimov : en Recherche de donjon solo, le groupe d'une personne peut etre dissous pendant une
+// deconnexion alors que l'etat du joueur reste "en donjon" en memoire : il ne peut plus ni se
+// teleporter ni relancer une recherche. On remet l'etat a zero (les etats de file d'attente
+// legitimes d'un joueur seul ne sont pas touches).
+void LFGMgr::ResetPlayerWithoutGroup(ObjectGuid guid)
+{
+    if (!guid.IsPlayer())
+        return;
+
+    LfgState state = GetState(guid);
+    ObjectGuid gguid = GetGroup(guid);
+
+    switch (state)
+    {
+        case LFG_STATE_QUEUED:
+        case LFG_STATE_ROLECHECK:
+        case LFG_STATE_PROPOSAL:
+        case LFG_STATE_RAIDBROWSER:
+            return;
+        default:
+            break;
+    }
+
+    if (state == LFG_STATE_NONE && !gguid)
+        return;
+
+    TC_LOG_INFO("lfg", "LFGMgr::ResetPlayerWithoutGroup: %s etat %s groupe %s -> remis a zero (plus de groupe)",
+        guid.ToString().c_str(), GetStateString(state).c_str(), gguid.ToString().c_str());
+
+    if (gguid && GroupsStore.find(gguid) != GroupsStore.end())
+        RemovePlayerFromGroup(gguid, guid);
+    SetGroup(guid, ObjectGuid::Empty);
+    SetState(guid, LFG_STATE_NONE);
+    SendLfgUpdateStatus(guid, LfgUpdateData(LFG_UPDATETYPE_REMOVED_FROM_QUEUE), false);
+}
+
 void LFGMgr::LeaveLfg(ObjectGuid guid, bool disconnected)
 {
     ObjectGuid gguid = guid.IsGroup() ? guid : GetGroup(guid);
@@ -1414,6 +1450,8 @@ void LFGMgr::TeleportPlayer(Player* player, bool out, bool fromOpcode /*= false*
         TC_LOG_DEBUG("lfg.teleport", "Player %s not in group/lfggroup or dungeon not found!",
             player->GetName().c_str());
         player->GetSession()->SendLfgTeleportError(LFG_TELEPORT_RESULT_NO_RETURN_LOCATION);
+        if (!group)
+            ResetPlayerWithoutGroup(player->GetGUID()); // Azimov : debloque le joueur pour une nouvelle recherche
         return;
     }
 

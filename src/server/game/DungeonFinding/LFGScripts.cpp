@@ -67,6 +67,10 @@ void LFGPlayerScript::OnLogin(Player* player, bool /*loginFirst*/)
         }
     }
 
+    // Azimov : plus de groupe a la connexion mais la Recherche de donjon le croit encore en donjon
+    if (!player->GetGroup())
+        sLFGMgr->ResetPlayerWithoutGroup(guid);
+
     sLFGMgr->SetTeam(player->GetGUID(), player->GetTeam());
     /// @todo - Restore LfgPlayerData and send proper status to player if it was in a group
 }

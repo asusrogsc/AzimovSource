@@ -425,6 +425,8 @@ class TC_GAME_API LFGMgr
         void JoinLfg(Player* player, uint8 roles, LfgDungeonSet& dungeons, std::string const& comment);
         /// Leaves lfg
         void LeaveLfg(ObjectGuid guid, bool disconnected = false);
+        /// Azimov : remet a zero un joueur que la Recherche de donjon croit encore en donjon alors qu'il n'a plus de groupe
+        void ResetPlayerWithoutGroup(ObjectGuid guid);
         /// Gets unique join queue data
         WorldPackets::LFG::RideTicket const* GetTicket(ObjectGuid guid) const;
 
