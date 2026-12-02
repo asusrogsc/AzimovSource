@@ -16,8 +16,10 @@
 */
 
 #include "firelands.h"
+#include "rhyolith_mechanics.h"
 #include "Containers.h"
 #include "InstanceScript.h"
+#include "Log.h"
 #include "PassiveAI.h"
 #include "PathGenerator.h"
 #include "Map.h"
@@ -36,6 +38,21 @@
 
 namespace Firelands::LordRhylith
 {
+namespace Mechanics = Firelands::RhyolithMechanics;
+
+enum LocalCreatureIds
+{
+    NPC_LIQUID_OBSIDIAN = 52619
+};
+
+// Only these combat summons must never arrive after phase one. Existing crater
+// sequences, including their cosmetic pillars, keep the original lifecycle.
+static bool IsPhaseOneCombatSummon(uint32 entry)
+{
+    return entry == NPC_FRAGMENT_OF_RHYOLITH || entry == NPC_SPARK_OF_RHYOLITH
+        || entry == NPC_VOLCANO || entry == NPC_VOLCANO_HEATED || entry == NPC_LIQUID_OBSIDIAN;
+}
+
 enum Texts
 {
     // Lord Rhyolith
@@ -202,12 +219,6 @@ static std::array<uint32, 3> TransformationEntries =
     NPC_LORD_RHYOLITH_PHASE_TWO
 };
 
-static std::array<float, 2> BalanceDamageThresholds =
-{
-    3000.f, // Hotfix (2011-07-01): Rhyolith is now slightly easier to turn in 10-player mode.
-    9000.f
-};
-
 struct boss_lord_rhyolith : public BossAI
 {
     boss_lord_rhyolith(Creature* creature) : BossAI(creature, DATA_LORD_RHYOLITH),
@@ -215,12 +226,48 @@ struct boss_lord_rhyolith : public BossAI
 
     void InitializeAI() override
     {
+        Reset();
+    }
+
+    void Reset() override
+    {
+        if (!me->IsAlive())
+            return;
+
+        BossAI::Reset();
+        _currentBalance = CENTER_BALANCE;
+        _transformationCount = 0;
+        _hasBrokenFirstVolcano = false;
+        _achievementFailed = false;
+        _hasBurningFeet = false;
+        _recentlyBrokenVolcanos = { };
+
         me->SetReactState(REACT_PASSIVE);
         me->m_SightDistance = PlateauRadius;
+        me->SetAIAnimKitId(0);
+        for (uint32 spellId : { SPELL_OBSIDIAN_ARMOR, SPELL_BURNING_FEET, SPELL_BALANCE_BAR, SPELL_IMMOLATION_1, SPELL_SUPERHEATED })
+            me->RemoveAurasDueToSpell(spellId);
+        me->RemoveAurasDueToSpell(SPELL_MOLTEN_ARMOR);
+
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_BALANCE_BAR);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_ERUPTION_AURA);
+        instance->DoUpdateWorldState(WORLD_STATE_ID_NOT_AN_AMBI_TURNER, 0);
     }
 
     void JustAppeared() override
     {
+        if (!me->IsAlive())
+            return;
+
+        // Both dynamic and compatibility respawns get a clean derived state.
+        Reset();
+        if (me->GetEntry() != BOSS_LORD_RHYOLITH && !me->UpdateEntry(BOSS_LORD_RHYOLITH, nullptr, false))
+        {
+            TC_LOG_ERROR("scripts", "Lord Rhyolith: cannot restore the initial creature entry %u.", uint32(BOSS_LORD_RHYOLITH));
+            return;
+        }
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFullHealth();
         DoCastSelf(SPELL_OBSIDIAN_ARMOR, CastSpellExtraArgs().AddSpellMod(SPELLVALUE_AURA_STACK, 80));
 
         uint8 seatId = 1;
@@ -317,6 +364,16 @@ struct boss_lord_rhyolith : public BossAI
 
     void JustSummoned(Creature* summon) override
     {
+        // A missile launched before a transition/wipe must not repopulate combat adds.
+        if (!me->IsAlive() || (IsPhaseOneCombatSummon(summon->GetEntry())
+            && (!events.IsInPhase(PHASE_ONE) || instance->GetBossState(DATA_LORD_RHYOLITH) != IN_PROGRESS))
+            || (summon->GetEntry() == NPC_UNLEASHED_FLAME
+                && (!events.IsInPhase(PHASE_TWO) || instance->GetBossState(DATA_LORD_RHYOLITH) != IN_PROGRESS)))
+        {
+            summon->DespawnOrUnsummon();
+            return;
+        }
+
         summons.RemoveNotExisting();
 
         switch (summon->GetEntry())
@@ -389,21 +446,33 @@ struct boss_lord_rhyolith : public BossAI
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
     {
-        if ((me->HealthBelowPctDamaged(75, damage) && _transformationCount == 0)
-            || (me->HealthBelowPctDamaged(50, damage) && _transformationCount == 1)
-            || (me->HealthBelowPctDamaged(25, damage) && _transformationCount == 2))
+        uint8 desiredTransformations = Mechanics::TransformationsAfterDamage(me->GetHealth(), me->GetMaxHealth(), damage);
+        while (_transformationCount < desiredTransformations)
         {
-            me->UpdateEntry(TransformationEntries[_transformationCount], nullptr, false);
+            uint32 entry = TransformationEntries[_transformationCount];
+            if (!me->UpdateEntry(entry, nullptr, false))
             {
-                // UpdateEntry resets the react state and clears the combat flag which causes false evades, so we gotta handle that problem
-                me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IN_COMBAT);
-                me->SetReactState(REACT_PASSIVE);
+                // Do not consume a threshold or award a kill on a broken template.
+                TC_LOG_ERROR("scripts", "Lord Rhyolith: transformation into entry %u failed; resetting encounter.", entry);
+                damage = 0;
+                EnterEvadeMode(EVADE_REASON_OTHER);
+                return;
             }
+
+            // Entry changes initialize a new react state. Preserve the P1/transition contract.
+            me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IN_COMBAT);
+            me->SetReactState(REACT_PASSIVE);
             ++_transformationCount;
         }
 
-        if (_transformationCount == 3 && !events.IsInPhase(PHASE_TWO))
+        if (_transformationCount == TransformationEntries.size() && !events.IsInPhase(PHASE_TWO))
         {
+            // Latch before cleanup so late spell summons are already rejected.
+            events.SetPhase(PHASE_TWO);
+            for (uint32 eventId : { EVENT_UPDATE_BALANCE, EVENT_CONCUSSIVE_STOMP, EVENT_HEATED_VOLCANO,
+                EVENT_BALANCE_FEET_HEALTH, EVENT_THERMAL_VENT, EVENT_SEARCH_FOR_VOLANOS })
+                events.CancelEvent(eventId);
+
             me->InterruptNonMeleeSpells(true);
             me->GetMotionMaster()->Clear(MOTION_SLOT_ACTIVE);
             me->StopMoving();
@@ -420,6 +489,7 @@ struct boss_lord_rhyolith : public BossAI
             // Despawn all summons except for volcanos that have been turned into craters
             summons.DespawnEntry(NPC_FRAGMENT_OF_RHYOLITH);
             summons.DespawnEntry(NPC_SPARK_OF_RHYOLITH);
+            summons.DespawnEntry(NPC_LIQUID_OBSIDIAN);
             summons.DespawnEntry(NPC_VOLCANO);
             summons.DespawnEntry(NPC_VOLCANO_HEATED);
             summons.DespawnEntry(NPC_PILLAR);
@@ -427,6 +497,15 @@ struct boss_lord_rhyolith : public BossAI
             if (Creature* controller = instance->GetCreature(DATA_LORD_RHYOLITH_MOVEMENT_CONTROLLER))
                 if (CreatureAI* ai = controller->AI())
                     ai->DoAction(ACTION_STOP_MOVEMENT_CONTROL);
+
+            // Breaking the shell is independent of how much armor remains at 25%.
+            // Keep Molten Armor and Superheated: they are not phase-one-only buffs.
+            me->RemoveAurasDueToSpell(SPELL_OBSIDIAN_ARMOR);
+            me->RemoveAurasDueToSpell(SPELL_BURNING_FEET);
+            me->RemoveAurasDueToSpell(SPELL_BALANCE_BAR);
+            _hasBurningFeet = false;
+            _currentBalance = CENTER_BALANCE;
+            instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_BALANCE_BAR);
 
             me->RemoveFlag(UNIT_FIELD_FLAGS_2, UNIT_FLAG2_UNTARGETABLE_BY_CLIENT);
             me->SetAIAnimKitId(AI_ANIM_KIT_LORD_RHYOLITH_SITTING);
@@ -437,7 +516,6 @@ struct boss_lord_rhyolith : public BossAI
             // Hotfix (2011-07-14): The Eruption debuff is now cleared when transitioning into phase 2 of the fight.
             instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_ERUPTION_AURA);
 
-            events.SetPhase(PHASE_TWO);
             events.ScheduleEvent(EVENT_STAND_UP, 3s);
             events.ScheduleEvent(EVENT_CONCUSSIVE_STOMP, 7s, 0, PHASE_TWO);
             if (IsHeroic())
@@ -445,8 +523,8 @@ struct boss_lord_rhyolith : public BossAI
         }
 
         // Ensure that Lord Rhyolith has transformed into his final entry before dying so achievements and credits work properly.
-        if (damage >= me->GetHealth() && _transformationCount < 3)
-            damage = me->GetHealth() - 1;
+        if (damage >= me->GetHealth() && _transformationCount < TransformationEntries.size())
+            damage = me->GetHealth() ? me->GetHealth() - 1 : 0;
     }
 
     void DoAction(int32 action) override
@@ -518,8 +596,6 @@ struct boss_lord_rhyolith : public BossAI
                 {
                     uint32 damageLeft = 0;
                     uint32 damageRight = 0;
-                    int16 balanceOffset = 0;
-
                     if (Creature* footLeft = instance->GetCreature(DATA_LEFT_FOOT))
                         if (CreatureAI* ai = footLeft->AI())
                             damageLeft = ai->GetData(DATA_DAMAGE_PER_SECOND);
@@ -528,14 +604,7 @@ struct boss_lord_rhyolith : public BossAI
                         if (CreatureAI* ai = footRight->AI())
                             damageRight = ai->GetData(DATA_DAMAGE_PER_SECOND);
 
-                    if (damageLeft != damageRight)
-                    {
-                        uint8 is25ManRaid = Is25ManRaid();
-                        balanceOffset -= uint8(static_cast<float>(damageLeft) / BalanceDamageThresholds[is25ManRaid]);
-                        balanceOffset += uint8(static_cast<float>(damageRight) / BalanceDamageThresholds[is25ManRaid]);
-                    }
-
-                    _currentBalance = std::clamp<int8>(CENTER_BALANCE + balanceOffset, MIN_LEFT_BALANCE, MAX_RIGHT_BALANCE);
+                    _currentBalance = Mechanics::BalanceForDamage(damageLeft, damageRight, Is25ManRaid());
 
                     if (!_achievementFailed && _currentBalance < CENTER_BALANCE)
                     {
@@ -575,7 +644,9 @@ struct boss_lord_rhyolith : public BossAI
                     // Deal damage to trigger the damage taken hook, which manages the model changes and phase switch
                     if (targetHealthPct < me->GetHealthPct())
                         Unit::DealDamage(me, me, CalculatePct(me->GetMaxHealth(), me->GetHealthPct() - targetHealthPct));
-                    events.Repeat(5s);
+                    // DealDamage can enter P2 synchronously; do not re-arm its cancelled P1 event.
+                    if (events.IsInPhase(PHASE_ONE))
+                        events.Repeat(5s);
                     break;
                 }
                 case EVENT_LAVA_LINE:
@@ -628,14 +699,14 @@ struct boss_lord_rhyolith : public BossAI
                                         Talk(SAY_ANNOUNCE_ARMOR_WEAKENED);
                                         Talk(SAY_ARMOR_WEAKENED);
                                         if (Aura* armorAura = me->GetAura(SPELL_OBSIDIAN_ARMOR, me->GetGUID()))
-                                            armorAura->ModStackAmount(-16);
+                                            armorAura->ModStackAmount(-Mechanics::ObsidianArmorLoss(IsHeroic()));
 
                                         for (uint32 type : { DATA_LEFT_FOOT, DATA_RIGHT_FOOT })
                                         {
                                             if (Creature* foot = instance->GetCreature(type))
                                             {
                                                 if (Aura* armorAura = foot->GetAura(SPELL_OBSIDIAN_ARMOR))
-                                                    armorAura->ModStackAmount(-16);
+                                                    armorAura->ModStackAmount(-Mechanics::ObsidianArmorLoss(IsHeroic()));
 
                                                 if (CreatureAI* ai = foot->AI())
                                                     ai->DoAction(ACTION_RECALCULATE_DAMAGE_REDUCTION_MOD);
@@ -708,7 +779,9 @@ private:
                 instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, foot);
         }
 
+        me->RemoveAurasDueToSpell(SPELL_BALANCE_BAR);
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_BALANCE_BAR);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_ERUPTION_AURA);
         summons.DespawnAll();
     }
 
@@ -846,10 +919,10 @@ struct npc_rhyolith_foot : public NullCreatureAI
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
     {
-        _damagePerSecond[0] += CalculatePct(damage, 100.f + _damageReductionModifier);
+        _damagePerSecond[0] = Mechanics::SaturatingAdd(_damagePerSecond[0], Mechanics::SteeringCredit(damage, _damageReductionModifier));
 
         if (damage >= me->GetHealth())
-            damage = me->GetHealth() - 1;
+            damage = me->GetHealth() ? me->GetHealth() - 1 : 0;
     }
 
     uint32 GetData(uint32 type) const override
@@ -857,7 +930,7 @@ struct npc_rhyolith_foot : public NullCreatureAI
         switch (type)
         {
             case DATA_DAMAGE_PER_SECOND:
-                return _damagePerSecond[0] + _damagePerSecond[1];
+                return Mechanics::SaturatingAdd(_damagePerSecond[0], _damagePerSecond[1]);
             default:
                 return 0;
         }
@@ -972,6 +1045,14 @@ struct npc_rhyolith_liquid_obsidian : public PassiveAI
 
     void UpdateAI(uint32 diff) override
     {
+        Creature* boss = _instance ? _instance->GetCreature(DATA_LORD_RHYOLITH) : nullptr;
+        if (!boss || !boss->IsAlive() || boss->GetEntry() == NPC_LORD_RHYOLITH_PHASE_TWO
+            || _instance->GetBossState(DATA_LORD_RHYOLITH) != IN_PROGRESS)
+        {
+            me->DespawnOrUnsummon();
+            return;
+        }
+
         _events.Update(diff);
 
         while (uint32 eventId = _events.ExecuteEvent())
@@ -1186,9 +1267,8 @@ class spell_rhyolith_lava_line : public SpellScript
 
 static constexpr float Magnitude = 1.f;  // Maximum wave outbreak
 
-static Position GetSineWavePoint(Position const& origin, float angle, uint32 auraTickNumber, float frequency)
+static Position GetSineWavePoint(Position const& origin, float angle, uint32 auraTickNumber, float frequency, float distance)
 {
-    float distance = static_cast<float>(auraTickNumber);
     Position point = origin;
     point.m_positionX += std::cos(angle) * distance;
     point.m_positionY += std::sin(angle) * distance;
@@ -1227,7 +1307,7 @@ class spell_rhyolith_magma_flow : public AuraScript
         Unit* target = GetTarget();
 
         // The periodic casting stops at 8 seconds (40 ticks)
-        if (aurEff->GetTickNumber() > 40)
+        if (aurEff->GetTickNumber() > Mechanics::MagmaFlowTicks)
         {
             if (!_detonated)
             {
@@ -1241,7 +1321,9 @@ class spell_rhyolith_magma_flow : public AuraScript
         for (uint8 i = 0; i < _lineCount; ++i)
         {
             float angle = _angleOffset * i;
-            Position dest = GetSineWavePoint(target->GetPosition(), angle, aurEff->GetTickNumber(), _frequencyForLines[i]);
+            // Shorten normal-mode geometry, not the shared warning/detonation clock.
+            float distance = Mechanics::MagmaFlowDistance(aurEff->GetTickNumber(), target->GetMap()->IsHeroic());
+            Position dest = GetSineWavePoint(target->GetPosition(), angle, aurEff->GetTickNumber(), _frequencyForLines[i], distance);
 
             // increase hight for proper ground snapping
             dest.m_positionZ += 5.f;
