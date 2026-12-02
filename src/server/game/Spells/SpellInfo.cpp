@@ -2345,6 +2345,7 @@ void SpellInfo::_LoadAuraState()
         {
             case 71465: // Divine Surge
             case 50241: // Evasive Charges
+            case 99252: // Blaze of Glory - target state for Vital Flame (aura 359)
                 return AURA_STATE_UNKNOWN22;
             case 9991:  // Touch of Zanzil
             case 35325: // Glowing Blood

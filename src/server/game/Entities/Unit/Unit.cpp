@@ -7202,6 +7202,14 @@ float Unit::SpellHealingPctDone(Unit* victim, SpellInfo const* spellProto) const
         AddPct(DoneTotalMod, CalculatePct(float(healingDonePctVsTargetHealth->GetAmount()), healthPctDiff));
     }
 
+    // Aura 359: healing done versus the target's aura state. Vital Flame
+    // (99263) uses state 22, supplied by Blaze of Glory (99252).
+    // This is a native percentage modifier: no second heal, no double threat,
+    // and no bonus on targets without the required state.
+    for (AuraEffect const* healingVsAuraState : GetAuraEffectsByType(SPELL_AURA_359))
+        if (victim->HasAuraState(AuraStateType(healingVsAuraState->GetMiscValue()), spellProto, this))
+            AddPct(DoneTotalMod, healingVsAuraState->GetAmount());
+
     return DoneTotalMod;
 }
 

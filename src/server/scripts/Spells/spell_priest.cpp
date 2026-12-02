@@ -739,15 +739,29 @@ class spell_pri_power_word_shield_AuraScript : public AuraScript
             if (AuraEffect const* shieldDiscipline = caster->GetDummyAuraEffect(SPELLFAMILY_HUNTER, PRIEST_ICON_ID_SHIELD_DISCIPLINE, EFFECT_0))
                 AddPct(amount, shieldDiscipline->GetAmount());
 
+            // Vital Flame (aura 359): PW:S does not call SpellHealingPctDone.
+            // Snapshot before its glyph can ignite Flame; multiply the shield
+            // after computing the glyph base so the glyph is not boosted twice.
+            float healingVsAuraStateMod = 1.0f;
+            if (Unit* target = GetUnitOwner())
+                for (AuraEffect const* healingVsAuraState : caster->GetAuraEffectsByType(SPELL_AURA_359))
+                    if (target->HasAuraState(AuraStateType(healingVsAuraState->GetMiscValue()), GetSpellInfo(), caster))
+                        AddPct(healingVsAuraStateMod, healingVsAuraState->GetAmount());
+
             // Glyph of Power Word: Shield
             if (Unit* target = GetUnitOwner())
             {
                 if (AuraEffect const* glyphEff = caster->GetAuraEffect(SPELL_PRIEST_GLYPH_OF_POWER_WORD_SHIELD, EFFECT_0))
                 {
                     int32 bp = CalculatePct(amount, glyphEff->GetAmount());
+                    // Some client data sets bypass native done modifiers for
+                    // this derived heal. In that case include the snapshot here.
+                    if (sSpellMgr->AssertSpellInfo(SPELL_PRIEST_GLYPH_OF_POWER_WORD_SHIELD_HEAL)->HasAttribute(SPELL_ATTR3_IGNORE_CASTER_MODIFIERS))
+                        bp = int32(bp * healingVsAuraStateMod);
                     caster->CastSpell(target, SPELL_PRIEST_GLYPH_OF_POWER_WORD_SHIELD_HEAL, CastSpellExtraArgs(aurEff).AddSpellBP0(bp));
                 }
             }
+            amount = int32(amount * healingVsAuraStateMod);
         }
     }
 
