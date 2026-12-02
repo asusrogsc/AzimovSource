@@ -69,7 +69,8 @@ char const* CONF_mpq_list[]=
     "world2.MPQ",
 };
 
-uint32 const Builds[] = {13164, 13205, 13287, 13329, 13596, 13623, 13914, 14007, 14333, 14480, 14545, 15005, 15050, 15211, 15354, 15595, 0};
+// Azimov : MPQ custom (99980 = maps/WMO/M2, 99990+ = DBC). L'ordre = priorite (le dernier gagne).
+uint32 const Builds[] = {13164, 13205, 13287, 13329, 13596, 13623, 13914, 14007, 14333, 14480, 14545, 15005, 15050, 15211, 15354, 15595, 99980, 99990, 99991, 99992, 99993, 99994, 0};
 #define LAST_DBC_IN_DATA_BUILD 13623    // after this build mpqs with dbc are back to locale folder
 #define NEW_BASE_SET_BUILD  15211
 #define CLIENT_BUILD 15595
@@ -163,12 +164,20 @@ bool LoadLocaleMPQFile(int locale)
 
     printf("\nLoading %s locale MPQs\n", Locales[locale]);
     char const* prefix = nullptr;
-    for (int i = 0; Builds[i] && Builds[i] <= CLIENT_BUILD; ++i)
+    for (int i = 0; Builds[i]; ++i)
     {
         // Do not attempt to read older MPQ patch archives past this build, they were merged with base
         // and trying to read them together with new base will not end well
         if (CLIENT_BUILD >= NEW_BASE_SET_BUILD && Builds[i] < NEW_BASE_SET_BUILD)
             continue;
+
+        // Azimov : les DBC custom (Map.dbc...) sont dans wow-update-base-999xx -> les ajouter aussi a la chaine locale
+        if (Builds[i] > CLIENT_BUILD)
+        {
+            std::string baseName = Trinity::StringFormat("%s/Data/wow-update-base-%u.MPQ", input_path.string(), Builds[i]);
+            if (SFileOpenPatchArchive(LocaleMpq, baseName.c_str(), "", 0))
+                printf("Loaded %s (locale)\n", baseName.c_str());
+        }
 
         fileName.clear();
 
@@ -230,7 +239,7 @@ void LoadCommonMPQFiles(uint32 build)
     }
 
     char const* prefix = nullptr;
-    for (int i = 0; Builds[i] && Builds[i] <= CLIENT_BUILD; ++i)
+    for (int i = 0; Builds[i]; ++i)
     {
         // Do not attempt to read older MPQ patch archives past this build, they were merged with base
         // and trying to read them together with new base will not end well
