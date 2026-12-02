@@ -1,7 +1,7 @@
 /*
  * This file is part of the TrinityCore Project. See AUTHORS for copyright.
  * GPL version 2 or (at your option) any later version; see COPYING.
- * AzimovSource adaptation, revised encounter implementation (Beth'tilac RC1.1 hotfix).
+ * AzimovSource adaptation, revised encounter implementation (Beth'tilac RC1.2 mobility hotfix).
  * See MECANIQUES_ET_SOURCES.md for timings, deliberate fallbacks and limits.
  */
 
@@ -165,7 +165,7 @@ void BethFlight(Creature* creature, bool enabled)
 }
 // A completed ascent is a surface state, not an indefinite flying animation.
 // Keep this boss-only: spinners, drones and filament carriers still need their
-// own flight transitions. No chasing across the canopy is introduced here.
+// own flight transitions. Surface posture does not prohibit combat chasing.
 void BethStandOnSurface(Creature* creature)
 {
     BethFlight(creature, false);
@@ -238,6 +238,7 @@ struct boss_bethtilac : BossAI
     {
         // Reset also runs before InstanceScript::OnCreatureCreate.
         _phase = B_IDLE;
+        _chaseTarget.Clear();
         _cycle.Reset();
         _achievement = {};
         _finishDevastation = false;
@@ -286,14 +287,68 @@ struct boss_bethtilac : BossAI
             return BethPlayer(target, false);
         return _phase == B_IDLE && BethInRoom(target);
     }
+    void StopCombatMovement()
+    {
+        // MoveIdle alone only replaces the idle slot in this fork: it does NOT
+        // remove an active chase. Never cancel the scripted ascent/descent here.
+        if (me->GetMotionMaster()->GetMotionSlotType(MOTION_SLOT_ACTIVE) == CHASE_MOTION_TYPE)
+        {
+            me->StopMoving();
+            me->GetMotionMaster()->Clear(MOTION_SLOT_ACTIVE);
+            me->GetMotionMaster()->MoveIdle();
+        }
+        _chaseTarget.Clear();
+    }
     void AttackStart(Unit* target) override
     {
-        if (!target || !CanAIAttack(target))
+        if (!target || !CanAIAttack(target) || !me->IsValidAttackTarget(target)
+            || _phase == B_DEVASTATING || me->HasUnitState(UNIT_STATE_CASTING))
             return;
-        if (_phase == B_WEB || _phase == B_DEVASTATING)
-            me->Attack(target, true); // Never chase a player off the web.
-        else
-            ScriptedAI::AttackStart(target);
+
+        if (me->GetVictim() != target && !me->Attack(target, true))
+        {
+            StopCombatMovement();
+            return;
+        }
+
+        // Attack may have engaged the encounter and started the ascent. Check
+        // the phase AFTER it: never replace a transit MovePoint with MoveChase.
+        if (_phase != B_WEB && _phase != B_GROUND)
+            return;
+
+        // Follow the current valid target on its own floor, including the web.
+        // Tracking the GUID also catches an external taunt/retarget when a
+        // chase towards the previous target is still in the active slot.
+        if (_chaseTarget != target->GetGUID()
+            || me->GetMotionMaster()->GetMotionSlotType(MOTION_SLOT_ACTIVE) != CHASE_MOTION_TYPE)
+        {
+            me->GetMotionMaster()->MoveChase(target);
+            _chaseTarget = target->GetGUID();
+        }
+    }
+    void UpdateCombatPursuit()
+    {
+        if (_phase != B_WEB && _phase != B_GROUND)
+            return;
+
+        // This is deliberately checked even during casts: a target which
+        // falls/dies/leaves the room must not retain a running chase spline.
+        Unit* victim = BethThreatTarget(me, _phase == B_WEB);
+        if (!victim)
+        {
+            me->AttackStop();
+            StopCombatMovement();
+            return;
+        }
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+        {
+            StopCombatMovement();
+            return;
+        }
+
+        AttackStart(victim);
+        if (me->GetVictim() == victim)
+            DoMeleeAttackIfReady();
     }
     void MovementInform(uint32 type, uint32 point) override
     {
@@ -310,7 +365,7 @@ struct boss_bethtilac : BossAI
         _phase = B_WEB;
         me->GetMotionMaster()->Clear();
         me->GetMotionMaster()->MoveIdle();
-        BethStandOnSurface(me); // Stationary on the web, but in the ground animation tier.
+        BethStandOnSurface(me); // Ground animation; pursuit starts when a valid web target is available.
         me->SetPower(POWER_MANA, BM::BossEnergy);
         events.ScheduleEvent(B_EVENT_SPINNERS, 6000);
         events.ScheduleEvent(B_EVENT_DRONE, 40000);
@@ -326,6 +381,7 @@ struct boss_bethtilac : BossAI
     void BeginDescent()
     {
         _phase = B_DESCENDING;
+        StopCombatMovement();
         events.Reset(); // Cancels pending add events as well as major wave events.
         _waveRemaining = _broodRemaining = _waveMask = 0;
         me->AttackStop();
@@ -420,6 +476,7 @@ struct boss_bethtilac : BossAI
     }
     void EnterEvadeMode(EvadeReason why) override
     {
+        StopCombatMovement();
         _phase = B_IDLE;
         events.Reset();
         _waveRemaining = _broodRemaining = 0;
@@ -465,6 +522,7 @@ struct boss_bethtilac : BossAI
         // during the lower half of a descent can occur below WebThreshold.
         bool const diedAboveGround = BethOnWeb(me) || _phase == B_ASCENDING || _phase == B_DESCENDING;
         _phase = B_IDLE;
+        _chaseTarget.Clear();
         _movementWatch = _devastationWatch = 0;
         _finishDevastation = false;
         events.Reset();
@@ -615,6 +673,7 @@ struct boss_bethtilac : BossAI
             me->SetPower(POWER_MANA, BM::SubtractEnergy(uint32(std::max(0, me->GetPower(POWER_MANA))), uint64(ticks) * 100));
             if (!me->GetPower(POWER_MANA) && !me->HasUnitState(UNIT_STATE_CASTING) && _cycle.Begin())
             {
+                StopCombatMovement();
                 me->AttackStop();
                 _phase = B_DEVASTATING;
                 _devastationWatch = 12000;
@@ -701,26 +760,13 @@ struct boss_bethtilac : BossAI
                 default: break;
             }
         }
-        if (me->HasUnitState(UNIT_STATE_CASTING) || (_phase != B_WEB && _phase != B_GROUND))
-            return;
-        if (Unit* victim = BethThreatTarget(me, _phase == B_WEB))
-        {
-            if (me->GetVictim() != victim)
-                AttackStart(victim);
-            if (_phase == B_GROUND && me->GetMotionMaster()->GetCurrentMovementGeneratorType() != CHASE_MOTION_TYPE)
-                me->GetMotionMaster()->MoveChase(victim);
-            DoMeleeAttackIfReady();
-        }
-        else
-        {
-            me->AttackStop();
-            if (_phase == B_GROUND) me->GetMotionMaster()->MoveIdle();
-        }
+        UpdateCombatPursuit();
     }
 private:
     BethPhase _phase = B_IDLE;
     BM::DevastationCycle _cycle;
     BM::DroneAchievement _achievement;
+    ObjectGuid _chaseTarget;
     std::vector<ObjectGuid> _owned;
     bool _finishDevastation = false;
     uint32 _energyRemainder = 0, _emptyTime = 0, _consumeTimer = 0;
