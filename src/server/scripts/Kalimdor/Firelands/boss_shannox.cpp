@@ -15,10 +15,17 @@
  * with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
-// Azimov : Shannox (Terres de Feu), porté et adapté depuis AshamaneCore (boss_shannox.cpp)
+// Azimov : Shannox (Terres de Feu), porte et adapte depuis AshamaneCore.
+// Release candidate RC1 : combat, apparition, dialogues et migrations coherents.
+// Les valeurs de degats/PV restent celles des DBC et de la base world.
+// Voir README_FR.md pour les limites et le protocole de validation en jeu.
 
 #include "ScriptMgr.h"
 #include "firelands.h"
+#include "shannox_mechanics.h"
+#include "CreatureTextMgr.h"
+#include "GameObject.h"
+#include "Log.h"
 #include "InstanceScript.h"
 #include "Map.h"
 #include "MotionMaster.h"
@@ -28,6 +35,9 @@
 #include "SpellAuraEffects.h"
 #include "SpellAuras.h"
 #include "SpellInfo.h"
+#include "SpellMgr.h"
+#include "ThreatManager.h"
+#include <algorithm>
 #include "SpellScript.h"
 #include "TemporarySummon.h"
 
@@ -100,6 +110,7 @@ enum ShannoxEvents
     EVENT_IMMOLATION_TRAP,
     EVENT_CRYSTAL_PRISON_TRAP,
     EVENT_HURL_SPEAR,
+    EVENT_CAST_SPEAR,
     EVENT_MAGMA_RUPTURE,
     EVENT_MAGMA_RUPTURE_SPIRAL,
     EVENT_SEPARATION_ANXIETY,
@@ -126,9 +137,13 @@ enum ShannoxMisc
 {
     ACTION_HURL_SPEAR       = 1,
     ACTION_RESURRECT        = 2,
+    ACTION_SPEAR_RETURNED   = 3,
     POINT_SPEAR_OF_SHANNOX  = 3,
     DATA_TRAPPED_PLAYER     = 4,
     DATA_TRAPPED_DOG        = 5,
+    DATA_SPEAR_GUID         = 6,
+    DATA_RIPLIMB_INACTIVE   = 7,
+    DATA_CAN_TRIGGER_TRAP   = 8,
 };
 
 enum ShannoxAreas
@@ -145,7 +160,45 @@ static bool IsWary(Unit const* unit)
     return unit->HasAura(SPELL_WARY_10N) || unit->HasAura(SPELL_WARY_25N) || unit->HasAura(SPELL_WARY_10H) || unit->HasAura(SPELL_WARY_25H);
 }
 
-static void DoImmunities(Creature* me, bool dog)
+static uint32 DifficultySpell(uint32 spellId, WorldObject const* caster)
+{
+    return sSpellMgr->GetSpellIdForDifficulty(spellId, caster);
+}
+
+static bool IsInCrystalPrison(Unit const* unit)
+{
+    return unit->HasAura(SPELL_CRYSTAL_PRISON_TRAP) ||
+        unit->HasAura(DifficultySpell(SPELL_CRYSTAL_PRISON_TRAP, unit));
+}
+
+static void RemoveEncounterAura(Unit* unit, uint32 spellId, ObjectGuid caster = ObjectGuid::Empty)
+{
+    unit->RemoveAurasDueToSpell(spellId, caster);
+    uint32 difficultyId = DifficultySpell(spellId, unit);
+    if (difficultyId != spellId)
+        unit->RemoveAurasDueToSpell(difficultyId, caster);
+}
+
+static void SetSeparationAnxiety(Unit* unit, bool separated)
+{
+    uint32 spellId = DifficultySpell(SPELL_SEPARATION_ANXIETY, unit);
+    if (separated)
+    {
+        if (!unit->HasAura(spellId))
+            unit->CastSpell(unit, SPELL_SEPARATION_ANXIETY, true);
+    }
+    else
+        RemoveEncounterAura(unit, SPELL_SEPARATION_ANXIETY);
+}
+
+static bool EncounterInProgress(Creature const* creature)
+{
+    if (InstanceScript* instance = creature->GetInstanceScript())
+        return instance->GetBossState(DATA_SHANNOX) == IN_PROGRESS;
+    return false;
+}
+
+static void DoImmunities(Creature* me)
 {
     me->ApplySpellImmune(0, IMMUNITY_EFFECT, SPELL_EFFECT_KNOCK_BACK, true);
     me->ApplySpellImmune(0, IMMUNITY_MECHANIC, MECHANIC_GRIP, true);
@@ -159,11 +212,9 @@ static void DoImmunities(Creature* me, bool dog)
     me->ApplySpellImmune(0, IMMUNITY_MECHANIC, MECHANIC_CHARM, true);
     me->ApplySpellImmune(0, IMMUNITY_MECHANIC, MECHANIC_DISORIENTED, true);
     me->ApplySpellImmune(0, IMMUNITY_STATE, SPELL_AURA_MOD_CONFUSE, true);
-    if (dog)
-    {
-        me->ApplySpellImmune(0, IMMUNITY_STATE, SPELL_AURA_MOD_TAUNT, true);
-        me->ApplySpellImmune(0, IMMUNITY_EFFECT, SPELL_EFFECT_ATTACK_ME, true);
-    }
+    // Shannox ET les deux chiens ne sont pas provocables.
+    me->ApplySpellImmune(0, IMMUNITY_STATE, SPELL_AURA_MOD_TAUNT, true);
+    me->ApplySpellImmune(0, IMMUNITY_EFFECT, SPELL_EFFECT_ATTACK_ME, true);
 }
 
 // Spirale de Rupture de magma : 3 tours, 20 points par tour
@@ -172,18 +223,14 @@ static void CastMagmaSpiral(Unit* caster, WorldObject* center)
     for (uint8 i = 0; i < 60; ++i)
     {
         Position pos = center->GetNearPosition(15.0f + i * 0.75f, float(M_PI) * i / 10.0f);
-        pos.m_positionZ = center->GetMap()->GetHeight(center->GetPhaseShift(), pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ(), true, MAX_HEIGHT);
+        float height = center->GetMap()->GetHeight(center->GetPhaseShift(), pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ(), true, MAX_HEIGHT);
+        if (height > INVALID_HEIGHT)
+            pos.m_positionZ = height;
         caster->CastSpell(pos, SPELL_MAGMA_RUPTURE_MISSILE, true);
     }
 }
 
-Position const DogOffset[2] =
-{
-    { -153.604f, 198.994f, 46.174f, 3.68f }, // Riplimb (position AshamaneCore, non utilisée si Shannox est ailleurs)
-    { -145.179f, 184.976f, 46.168f, 3.34f }  // Rageface
-};
-
-// Patrouille en boucle : point d'apparition, points .gps relevés en jeu, puis retour au départ
+// Patrouille du depot conservee ; parcours/MMAP a valider en jeu, non certifie par sniff.
 Position const ShannoxPatrol[] =
 {
     { -174.85141f, -301.92270f, 57.909206f },
@@ -210,7 +257,7 @@ struct boss_shannox : public BossAI
 {
     boss_shannox(Creature* creature) : BossAI(creature, DATA_SHANNOX), _intro(false), _riplimbDead(false), _ragefaceDead(false), _frenzy(false)
     {
-        DoImmunities(me, false);
+        DoImmunities(me);
         me->setActive(true);
         _areas.fill(false);
     }
@@ -225,7 +272,23 @@ struct boss_shannox : public BossAI
 
     void Reset() override
     {
+        // InitializeAI/Reset runs BEFORE InstanceScript::OnCreatureCreate.
+        // Reject DB spawns/duplicates before _Reset can reset the real fight.
+        Creature* existing = instance->GetCreature(DATA_SHANNOX);
+        if (!me->IsSummon() || instance->GetBossState(DATA_SHANNOX) == DONE ||
+            (existing && existing != me))
+        {
+            me->DespawnOrUnsummon(1);
+            return;
+        }
+        CleanupPlayers();
+        DisengageDogs();
         _Reset();
+        _riplimbGUID.Clear();
+        _ragefaceGUID.Clear();
+        _spearGUID.Clear();
+        _hasSpear = true;
+        SetEquipmentSlots(false, 70693, 0, 0);
         _riplimbDead = false;
         _ragefaceDead = false;
         _frenzy = false;
@@ -240,14 +303,11 @@ struct boss_shannox : public BossAI
             rageface->GetMotionMaster()->MoveFollow(me, 5.0f, -float(M_PI) / 2);
     }
 
-    void MoveInLineOfSight(Unit* who) override
+    void JustReachedHome() override
     {
-        if (!_intro && who->GetTypeId() == TYPEID_PLAYER && me->GetDistance2d(who) < 100.0f && !who->ToPlayer()->IsGameMaster())
-        {
-            _intro = true;
-            Talk(SAY_SPAWN);
-        }
-        BossAI::MoveInLineOfSight(who);
+        // BossAI's default disables activity; this boss must keep patrolling.
+        me->setActive(true);
+        _patrolTimer = 1000;
     }
 
     void DamageTaken(Unit* attacker, uint32& damage) override
@@ -282,27 +342,72 @@ struct boss_shannox : public BossAI
         me->GetMotionMaster()->MovePoint(POINT_PATROL + _patrolIndex, ShannoxPatrol[_patrolIndex]);
     }
 
+    ObjectGuid GetGUID(int32 type) const override
+    {
+        return type == DATA_SPEAR_GUID ? _spearGUID : ObjectGuid::Empty;
+    }
+
+    void CleanupPlayers()
+    {
+        // Ne jamais supprimer tous les stuns : seulement les auras du combat.
+        for (auto const& reference : me->GetMap()->GetPlayers())
+            if (Player* player = reference.GetSource())
+            {
+                RemoveEncounterAura(player, SPELL_CRYSTAL_PRISON_TRAP);
+                RemoveEncounterAura(player, SPELL_FACE_RAGE);
+                RemoveEncounterAura(player, SPELL_FACE_RAGE_JUMP_DMG);
+                RemoveEncounterAura(player, SPELL_RAGE);
+                RemoveEncounterAura(player, SPELL_IMMOLATION_TRAP_DMG);
+                RemoveEncounterAura(player, SPELL_MAGMA_RUPTURE);
+                RemoveEncounterAura(player, 99833); // Riplimb: Jagged Tear
+                RemoveEncounterAura(player, 99937); // Shannox: Jagged Tear
+            }
+    }
+
     void DoAction(int32 action) override
     {
-        if (action == ACTION_RESURRECT)
+        if (action == Shannox::AnnounceSpawnAction)
+        {
+            if (!_intro)
+            {
+                _intro = true;
+                sCreatureTextMgr->SendChat(me, SAY_SPAWN, nullptr, CHAT_MSG_MONSTER_YELL,
+                    LANG_UNIVERSAL, TEXT_RANGE_MAP);
+            }
+        }
+        else if (action == ACTION_SPEAR_RETURNED)
+        {
+            _hasSpear = true;
+            _spearGUID.Clear();
+            SetEquipmentSlots(false, 70693, 0, 0);
+        }
+        else if (action == ACTION_RESURRECT)
         {
             _riplimbDead = false;
-            events.CancelEvent(EVENT_MAGMA_RUPTURE);
-            events.ScheduleEvent(EVENT_HURL_SPEAR, urand(5000, 10000));
+            // Le lancer existant attend Riplimb : ne pas creer une seconde boucle.
         }
     }
 
     void SummonedCreatureDies(Creature* summon, Unit* killer) override
     {
         BossAI::SummonedCreatureDies(summon, killer);
+        if (summon->GetEntry() == NPC_RIPLIMB || summon->GetEntry() == NPC_RAGEFACE)
+            instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, summon);
         if (summon->GetEntry() == NPC_RIPLIMB)
         {
             _riplimbDead = true;
             Talk(SAY_RIPLIMB);
             if (!IsHeroic())
                 DoCastSelf(SPELL_FRENZY, true);
-            events.CancelEvent(EVENT_HURL_SPEAR);
-            events.ScheduleEvent(EVENT_MAGMA_RUPTURE, urand(5000, 15000));
+            if (!IsHeroic())
+            {
+                if (Creature* spear = ObjectAccessor::GetCreature(*me, _spearGUID))
+                    spear->DespawnOrUnsummon();
+                DoAction(ACTION_SPEAR_RETURNED);
+                events.CancelEvent(EVENT_HURL_SPEAR);
+                events.CancelEvent(EVENT_CAST_SPEAR);
+                events.RescheduleEvent(EVENT_MAGMA_RUPTURE, urand(5000, 15000));
+            }
         }
         else if (summon->GetEntry() == NPC_RAGEFACE)
         {
@@ -340,6 +445,8 @@ struct boss_shannox : public BossAI
 
     void JustDied(Unit* /*killer*/) override
     {
+        CleanupPlayers();
+        DisengageDogs();
         _JustDied();
         Talk(SAY_DEATH);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
@@ -353,7 +460,16 @@ struct boss_shannox : public BossAI
 
     void JustSummoned(Creature* summon) override
     {
-        BossAI::JustSummoned(summon);
+        // Only dogs join combat. Passive trap/spear/prison helpers must not
+        // put every raid member on an independent threat list.
+        summons.Summon(summon);
+        if (summon->GetEntry() == NPC_RIPLIMB || summon->GetEntry() == NPC_RAGEFACE)
+        {
+            if (me->IsEngaged())
+                DoZoneInCombat(summon);
+        }
+        else
+            summon->SetFaction(me->GetFaction());
 
         switch (summon->GetEntry())
         {
@@ -364,8 +480,13 @@ struct boss_shannox : public BossAI
                 _ragefaceGUID = summon->GetGUID();
                 break;
             case NPC_SPEAR_OF_SHANNOX:
+                _hasSpear = false;
+                _spearGUID = summon->GetGUID();
+                SetEquipmentSlots(false, 0);
                 Talk(SAY_SPEAR);
-                DoCast(summon, SPELL_HURL_SPEAR_DMG);
+                // Defer out of the summon spell's execution. Preserve the
+                // native two-second Hurl Spear cast and its ground warning.
+                events.RescheduleEvent(EVENT_CAST_SPEAR, 1);
                 break;
             default:
                 break;
@@ -378,6 +499,13 @@ struct boss_shannox : public BossAI
         return (dog && dog->IsAlive()) ? dog : nullptr;
     }
 
+    void DisengageDogs()
+    {
+        for (bool riplimb : { true, false })
+            if (Creature* dog = GetDog(riplimb))
+                instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, dog);
+    }
+
     void PullDogs()
     {
         for (bool r : { true, false })
@@ -388,7 +516,7 @@ struct boss_shannox : public BossAI
 
     void UpdateAI(uint32 diff) override
     {
-        if (!me->IsInCombat())
+        if (!me->IsInCombat() && !me->IsInEvadeMode())
             UpdatePatrol(diff);
 
         if (!UpdateVictim())
@@ -426,24 +554,60 @@ struct boss_shannox : public BossAI
                     events.ScheduleEvent(EVENT_CHECK_COMBAT, 5000);
                     break;
                 case EVENT_SEPARATION_ANXIETY:
+                {
+                    bool anySeparated = false;
                     for (bool r : { true, false })
+                    {
                         if (Creature* dog = GetDog(r))
-                            if (!me->IsWithinDist(dog, 80.0f) && !me->HasAura(SPELL_SEPARATION_ANXIETY))
-                                DoCastSelf(SPELL_SEPARATION_ANXIETY, true);
-                    events.ScheduleEvent(EVENT_SEPARATION_ANXIETY, 2000);
+                        {
+                            bool inactive = r && dog->IsAIEnabled() && dog->AI()->GetData(DATA_RIPLIMB_INACTIVE);
+                            float limit = IsHeroic() ? Shannox::HeroicSeparationDistance : Shannox::NormalSeparationDistance;
+                            bool separated = !inactive && me->GetExactDist2d(dog) > limit;
+                            SetSeparationAnxiety(dog, separated);
+                            anySeparated = anySeparated || separated;
+                        }
+                    }
+                    SetSeparationAnxiety(me, anySeparated);
+                    events.ScheduleEvent(EVENT_SEPARATION_ANXIETY, 1000);
                     break;
+                }
                 case EVENT_BERSERK:
                     DoCastSelf(SPELL_BERSERK, true);
                     break;
                 case EVENT_ARCING_SLASH:
-                    DoCastVictim(SPELL_ARCING_SLASH);
-                    events.ScheduleEvent(EVENT_ARCING_SLASH, urand(18000, 22000));
+                    if (!_hasSpear)
+                        events.ScheduleEvent(EVENT_ARCING_SLASH, 1000);
+                    else
+                    {
+                        DoCastVictim(SPELL_ARCING_SLASH);
+                        events.ScheduleEvent(EVENT_ARCING_SLASH, urand(10000, 15000));
+                    }
+                    break;
+                case EVENT_CAST_SPEAR:
+                    if (Creature* spear = ObjectAccessor::GetCreature(*me, _spearGUID))
+                    {
+                        if (DoCast(spear, SPELL_HURL_SPEAR_DMG) != SPELL_CAST_OK)
+                        {
+                            spear->DespawnOrUnsummon();
+                            DoAction(ACTION_SPEAR_RETURNED);
+                            events.RescheduleEvent(EVENT_HURL_SPEAR, 2000);
+                        }
+                    }
+                    else
+                        DoAction(ACTION_SPEAR_RETURNED);
                     break;
                 case EVENT_HURL_SPEAR:
-                    if (Creature* riplimb = GetDog(true))
-                        DoCast(riplimb, SPELL_HURL_SPEAR_SUMMON, true);
+                {
+                    Creature* riplimb = GetDog(true);
+                    if (!_hasSpear || !riplimb || !riplimb->IsAIEnabled() || riplimb->AI()->GetData(DATA_RIPLIMB_INACTIVE))
+                    {
+                        events.ScheduleEvent(EVENT_HURL_SPEAR, 1000);
+                        break;
+                    }
+                    DoCast(riplimb, SPELL_HURL_SPEAR_SUMMON, true);
                     events.ScheduleEvent(EVENT_HURL_SPEAR, 42000);
                     break;
+                }
                 case EVENT_IMMOLATION_TRAP:
                     if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 0.0f, true))
                         DoCast(target, SPELL_THROW_IMMOLATION_TRAP);
@@ -455,10 +619,12 @@ struct boss_shannox : public BossAI
                     events.ScheduleEvent(EVENT_CRYSTAL_PRISON_TRAP, 25500);
                     break;
                 case EVENT_MAGMA_RUPTURE:
+                    if (IsHeroic() || !_riplimbDead)
+                        break;
                     Talk(SAY_MAGMA_RUPTURE);
                     DoCastSelf(SPELL_MAGMA_RUPTURE);
                     events.ScheduleEvent(EVENT_MAGMA_RUPTURE_SPIRAL, 1500);
-                    events.ScheduleEvent(EVENT_MAGMA_RUPTURE, 20000);
+                    events.ScheduleEvent(EVENT_MAGMA_RUPTURE, 15000);
                     break;
                 case EVENT_MAGMA_RUPTURE_SPIRAL:
                     CastMagmaSpiral(me, me);
@@ -482,26 +648,57 @@ private:
     bool _riplimbDead;
     bool _ragefaceDead;
     bool _frenzy;
+    bool _hasSpear = true;
+    ObjectGuid _spearGUID;
     ObjectGuid _riplimbGUID;
     ObjectGuid _ragefaceGUID;
 };
 
 struct npc_shannox_riplimb : public ScriptedAI
 {
-    npc_shannox_riplimb(Creature* creature) : ScriptedAI(creature), _fetch(false), _dead(false)
+    using State = Shannox::RiplimbState;
+
+    npc_shannox_riplimb(Creature* creature) : ScriptedAI(creature)
     {
-        DoImmunities(me, true);
+        DoImmunities(me);
         me->setActive(true);
         me->SetSpeedRate(MOVE_RUN, 1.1f);
     }
 
     void Reset() override
     {
-        _fetch = false;
-        _dead = false;
+        _state = State::Fighting;
+        _resumeState = State::Fighting;
+        _spearGUID.Clear();
+        _resurrectTimer.Reset();
+        _movePending = false;
         _events.Reset();
+        me->SetReactState(REACT_AGGRESSIVE);
+        me->SetStandState(UNIT_STAND_STATE_STAND);
+        me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE);
         if (IsHeroic())
             DoCastSelf(SPELL_FEEDING_FRENZY, true);
+    }
+
+    void KilledUnit(Unit* who) override
+    {
+        if (who->IsPlayer())
+            if (Creature* shannox = GetShannox(me))
+                if (shannox->IsAIEnabled())
+                    shannox->AI()->KilledUnit(who);
+    }
+
+    void EnterEvadeMode(EvadeReason why) override
+    {
+        if (EncounterInProgress(me))
+            if (Creature* shannox = GetShannox(me))
+                if (shannox->IsAIEnabled() && !shannox->IsInEvadeMode())
+                {
+                    // The boss reset owns/despawns us. Do not touch me after it.
+                    shannox->AI()->EnterEvadeMode(why);
+                    return;
+                }
+        ScriptedAI::EnterEvadeMode(why);
     }
 
     void JustReachedHome() override
@@ -515,145 +712,229 @@ struct npc_shannox_riplimb : public ScriptedAI
         if (Creature* shannox = GetShannox(me))
             if (!shannox->IsInCombat())
                 DoZoneInCombat(shannox);
-
-        _events.ScheduleEvent(EVENT_LIMB_RIP, 6000);
-        _events.ScheduleEvent(EVENT_SEPARATION_ANXIETY, 3000);
+        if (InstanceScript* instance = me->GetInstanceScript())
+            instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me);
+        _events.RescheduleEvent(EVENT_LIMB_RIP, 6000);
     }
 
-    // héroïque : Riplimb tombe, puis se relève au bout de 30 s
+    uint32 GetData(uint32 type) const override
+    {
+        if (type == DATA_RIPLIMB_INACTIVE)
+            return _state == State::Collapsed;
+        if (type == DATA_CAN_TRIGGER_TRAP)
+            return Shannox::CanTriggerTrap(_state);
+        return 0;
+    }
+
+    void SetGUID(ObjectGuid const& guid, int32 type) override
+    {
+        if (type == DATA_SPEAR_GUID)
+            _spearGUID = guid;
+    }
+
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
     {
-        if (!IsHeroic() || _dead || damage < me->GetHealth())
+        // Les drapeaux seuls ne bloquent pas les DOT deja presents.
+        if (_state == State::Collapsed)
+        {
+            damage = 0;
+            return;
+        }
+        if (!IsHeroic() || damage < me->GetHealth())
             return;
 
-        _dead = true;
         damage = 0;
-        me->SetReactState(REACT_PASSIVE);
-        me->AttackStop();
+        _resumeState = _state;
+        _state = State::Collapsed;
+        _resurrectTimer.Start();
         _events.Reset();
+        me->InterruptNonMeleeSpells(false);
+        me->AttackStop();
+        me->SetReactState(REACT_PASSIVE);
+        me->SetHealth(1);
         me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE);
         me->SetStandState(UNIT_STAND_STATE_DEAD);
         me->RemoveAllAuras();
         me->GetMotionMaster()->Clear();
         me->GetMotionMaster()->MoveIdle();
-        _events.ScheduleEvent(EVENT_RESURRECT, 30000);
     }
 
     void DoAction(int32 action) override
     {
         if (action != ACTION_HURL_SPEAR)
             return;
-
-        if (_dead)
+        if (!ObjectAccessor::GetCreature(*me, _spearGUID))
+            return;
+        if (_state == State::Collapsed)
         {
-            if (Creature* spear = me->FindNearestCreature(NPC_SPEAR_OF_SHANNOX, 300.0f))
-                spear->DespawnOrUnsummon();
+            // Il peut tomber entre le lancer et l'impact : recuperer au reveil.
+            _resumeState = State::Fetching;
             return;
         }
 
+        _state = State::Fetching;
+        _movePending = true;
         _events.Reset();
         me->SetReactState(REACT_PASSIVE);
         me->AttackStop();
-        me->RemoveMovementImpairingAuras(true);
+        // Do not clear slows or a prison. The minimum-speed ramp starts on
+        // the RETURN journey, not while trapped before picking up the spear.
+        RemoveEncounterAura(me, SPELL_DOGGED_DETERMINATION);
+    }
+
+    void PickUpSpear()
+    {
+        Creature* spear = ObjectAccessor::GetCreature(*me, _spearGUID);
+        if (_state != State::Fetching || IsInCrystalPrison(me) || !spear || !me->IsWithinDistInMap(spear, 3.0f))
+            return;
+        spear->DespawnOrUnsummon();
+        _spearGUID.Clear();
+        DoCastSelf(SPELL_FETCH_SPEAR, true);
         DoCastSelf(SPELL_DOGGED_DETERMINATION, true);
+        _state = State::Returning;
+        _movePending = true;
     }
 
     void MovementInform(uint32 type, uint32 id) override
     {
-        if (type != POINT_MOTION_TYPE || id != POINT_SPEAR_OF_SHANNOX)
-            return;
+        if (type == POINT_MOTION_TYPE && id == POINT_SPEAR_OF_SHANNOX)
+            PickUpSpear();
+    }
 
-        if (Creature* spear = me->FindNearestCreature(NPC_SPEAR_OF_SHANNOX, 300.0f))
-            spear->DespawnOrUnsummon();
-        DoCastSelf(SPELL_FETCH_SPEAR, true);
-        _events.ScheduleEvent(EVENT_FETCH_SPEAR, 500);
+    void ResumeCombat()
+    {
+        _state = State::Fighting;
+        _movePending = false;
+        _spearGUID.Clear();
+        RemoveEncounterAura(me, SPELL_DOGGED_DETERMINATION);
+        RemoveEncounterAura(me, SPELL_FETCH_SPEAR);
+        me->GetMotionMaster()->Clear();
+        me->SetReactState(REACT_AGGRESSIVE);
+        _events.RescheduleEvent(EVENT_LIMB_RIP, 5000);
+        // Conserver la table de menace : Riplimb retrouve son tank.
+        if (Unit* victim = me->SelectVictim())
+            AttackStart(victim);
+    }
+
+    void ReturnSpear(Creature* shannox)
+    {
+        if (shannox && shannox->IsAIEnabled())
+            shannox->AI()->DoAction(ACTION_SPEAR_RETURNED);
+        ResumeCombat();
+    }
+
+    void Resurrect()
+    {
+        me->SetStandState(UNIT_STAND_STATE_STAND);
+        me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE);
+        me->SetFullHealth();
+        DoCastSelf(SPELL_FEEDING_FRENZY, true);
+        _state = _resumeState;
+        _movePending = true;
+
+        if (_state == State::Returning)
+        {
+            DoCastSelf(SPELL_FETCH_SPEAR, true);
+            DoCastSelf(SPELL_DOGGED_DETERMINATION, true);
+        }
+        else if (_state == State::Fetching)
+        {
+            if (!ObjectAccessor::GetCreature(*me, _spearGUID))
+                ReturnSpear(GetShannox(me));
+        }
+        else
+            ResumeCombat();
+
+        if (Creature* shannox = GetShannox(me))
+            if (shannox->IsAIEnabled())
+                shannox->AI()->DoAction(ACTION_RESURRECT);
     }
 
     void UpdateAI(uint32 diff) override
     {
-        if (_fetch)
+        if (!EncounterInProgress(me))
+            return;
+
+        // Ces etats sont traites sans victime et avant UpdateVictim().
+        if (_state == State::Collapsed)
         {
-            Creature* shannox = GetShannox(me);
-            if (!shannox || me->IsWithinDist(shannox, 3.0f))
-            {
-                _fetch = false;
-                me->RemoveAurasDueToSpell(SPELL_DOGGED_DETERMINATION);
-                me->RemoveAurasDueToSpell(SPELL_FETCH_SPEAR);
-                me->GetMotionMaster()->Clear();
-                me->SetReactState(REACT_AGGRESSIVE);
-                _events.ScheduleEvent(EVENT_LIMB_RIP, 5000);
-                if (Unit* victim = me->GetVictim())
-                    AttackStart(victim);
-                else if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 0.0f, true))
-                    AttackStart(target);
-            }
+            if (_resurrectTimer.Update(diff))
+                Resurrect();
             return;
         }
 
-        if (!_dead && !UpdateVictim())
+        if (_state == State::Fetching || _state == State::Returning)
+        {
+            if (IsInCrystalPrison(me) || me->HasUnitState(UNIT_STATE_STUNNED))
+            {
+                _movePending = true;
+                return;
+            }
+
+            Creature* shannox = GetShannox(me);
+            if (!shannox || !shannox->IsAlive())
+                return;
+
+            if (_state == State::Fetching)
+            {
+                Creature* spear = ObjectAccessor::GetCreature(*me, _spearGUID);
+                if (!spear)
+                {
+                    // Garde-fou si l'objet disparait : ne pas bloquer le combat.
+                    ReturnSpear(shannox);
+                    return;
+                }
+                if (me->IsWithinDistInMap(spear, 1.0f))
+                    PickUpSpear();
+                else if (_movePending || me->GetMotionMaster()->GetCurrentMovementGeneratorType() != POINT_MOTION_TYPE)
+                {
+                    _movePending = false;
+                    me->GetMotionMaster()->Clear();
+                    me->GetMotionMaster()->MovePoint(POINT_SPEAR_OF_SHANNOX, spear->GetPosition());
+                }
+            }
+            else if (me->IsWithinDistInMap(shannox, 3.0f))
+                ReturnSpear(shannox);
+            else if (_movePending || me->GetMotionMaster()->GetCurrentMovementGeneratorType() != FOLLOW_MOTION_TYPE)
+            {
+                _movePending = false;
+                me->GetMotionMaster()->Clear();
+                me->GetMotionMaster()->MoveFollow(shannox, 0.0f, 0.0f);
+            }
+            return; // Ni melee ni Limb Rip pendant le trajet.
+        }
+
+        if (!UpdateVictim())
             return;
-
         _events.Update(diff);
-
-        if (me->HasUnitState(UNIT_STATE_CASTING))
+        if (IsInCrystalPrison(me) || me->HasUnitState(UNIT_STATE_CASTING | UNIT_STATE_STUNNED))
             return;
 
         while (uint32 eventId = _events.ExecuteEvent())
         {
-            switch (eventId)
+            if (eventId == EVENT_LIMB_RIP)
             {
-                case EVENT_SEPARATION_ANXIETY:
-                    if (!me->FindNearestCreature(BOSS_SHANNOX, 80.0f) && !me->HasAura(SPELL_SEPARATION_ANXIETY))
-                        DoCastSelf(SPELL_SEPARATION_ANXIETY, true);
-                    _events.ScheduleEvent(EVENT_SEPARATION_ANXIETY, 2000);
-                    break;
-                case EVENT_FETCH_SPEAR:
-                    if (Creature* shannox = GetShannox(me))
-                    {
-                        _fetch = true;
-                        me->GetMotionMaster()->Clear();
-                        me->GetMotionMaster()->MoveFollow(shannox, 0.0f, 0.0f);
-                    }
-                    break;
-                case EVENT_LIMB_RIP:
-                    DoCastVictim(SPELL_LIMB_RIP);
-                    _events.ScheduleEvent(EVENT_LIMB_RIP, urand(20000, 22000));
-                    break;
-                case EVENT_RESURRECT:
-                    _dead = false;
-                    me->SetReactState(REACT_AGGRESSIVE);
-                    me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE);
-                    me->SetStandState(UNIT_STAND_STATE_STAND);
-                    me->SetFullHealth();
-                    DoCastSelf(SPELL_FEEDING_FRENZY, true);
-                    if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 0.0f, true))
-                        AttackStart(target);
-                    _events.ScheduleEvent(EVENT_LIMB_RIP, 5000);
-                    _events.ScheduleEvent(EVENT_SEPARATION_ANXIETY, 2000);
-                    if (Creature* shannox = GetShannox(me))
-                        if (shannox->IsAIEnabled())
-                            shannox->AI()->DoAction(ACTION_RESURRECT);
-                    break;
-                default:
-                    break;
+                DoCastVictim(SPELL_LIMB_RIP);
+                _events.ScheduleEvent(EVENT_LIMB_RIP, urand(8000, 10000));
             }
         }
-
-        if (!_dead)
-            DoMeleeAttackIfReady();
+        DoMeleeAttackIfReady();
     }
 
 private:
     EventMap _events;
-    bool _fetch;
-    bool _dead;
+    State _state = State::Fighting;
+    State _resumeState = State::Fighting;
+    ObjectGuid _spearGUID;
+    Shannox::ResurrectionTimer _resurrectTimer;
+    bool _movePending = false;
 };
 
 struct npc_shannox_rageface : public ScriptedAI
 {
     npc_shannox_rageface(Creature* creature) : ScriptedAI(creature)
     {
-        DoImmunities(me, true);
+        DoImmunities(me);
         me->setActive(true);
         me->SetSpeedRate(MOVE_RUN, 1.1f);
     }
@@ -661,8 +942,35 @@ struct npc_shannox_rageface : public ScriptedAI
     void Reset() override
     {
         _events.Reset();
+        _faceTarget.Clear();
+        _jumping = false;
+        _mauling = false;
+        _jumpTimer = 0;
+        _rageTimer = 0;
+        me->GetThreatManager().ClearFixate();
         if (IsHeroic())
             DoCastSelf(SPELL_FEEDING_FRENZY, true);
+    }
+
+    void KilledUnit(Unit* who) override
+    {
+        if (who->IsPlayer())
+            if (Creature* shannox = GetShannox(me))
+                if (shannox->IsAIEnabled())
+                    shannox->AI()->KilledUnit(who);
+    }
+
+    void EnterEvadeMode(EvadeReason why) override
+    {
+        if (EncounterInProgress(me))
+            if (Creature* shannox = GetShannox(me))
+                if (shannox->IsAIEnabled() && !shannox->IsInEvadeMode())
+                {
+                    // The boss reset owns/despawns us. Do not touch me after it.
+                    shannox->AI()->EnterEvadeMode(why);
+                    return;
+                }
+        ScriptedAI::EnterEvadeMode(why);
     }
 
     void JustReachedHome() override
@@ -676,10 +984,10 @@ struct npc_shannox_rageface : public ScriptedAI
         if (Creature* shannox = GetShannox(me))
             if (!shannox->IsInCombat())
                 DoZoneInCombat(shannox);
-
-        _events.ScheduleEvent(EVENT_FACE_RAGE, 7000);
-        _events.ScheduleEvent(EVENT_CHANGE_TARGET, 5000);
-        _events.ScheduleEvent(EVENT_SEPARATION_ANXIETY, 3000);
+        if (InstanceScript* instance = me->GetInstanceScript())
+            instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me);
+        _events.RescheduleEvent(EVENT_FACE_RAGE, 7000);
+        _events.RescheduleEvent(EVENT_CHANGE_TARGET, 5000);
     }
 
     uint32 FaceRageDummy() const
@@ -687,88 +995,161 @@ struct npc_shannox_rageface : public ScriptedAI
         return RAID_MODE<uint32>(SPELL_FACE_RAGE_DUMMY_10N, SPELL_FACE_RAGE_DUMMY_25N, SPELL_FACE_RAGE_DUMMY_10H, SPELL_FACE_RAGE_DUMMY_25H);
     }
 
-    // Visage de rage : un gros coup sur Rageface libère la cible
+    Unit* RandomPlayer()
+    {
+        return SelectTarget(SELECT_TARGET_RANDOM, 0, [this](Unit* unit)
+        {
+            return unit->IsPlayer() && unit->IsAlive() && !unit->ToPlayer()->IsGameMaster() &&
+                !IsInCrystalPrison(unit) && me->IsValidAttackTarget(unit);
+        });
+    }
+
+    void Focus(Unit* target)
+    {
+        if (!target)
+            return;
+        me->GetThreatManager().ClearFixate();
+        ResetThreatList();
+        AddThreat(target, 10000000.0f);
+        me->GetThreatManager().FixateTarget(target);
+        AttackStart(target);
+    }
+
+    void EndFaceRage(bool reschedule)
+    {
+        me->InterruptSpell(CURRENT_CHANNELED_SPELL, false);
+        if (Unit* target = ObjectAccessor::GetUnit(*me, _faceTarget))
+        {
+            RemoveEncounterAura(target, SPELL_FACE_RAGE, me->GetGUID());
+            RemoveEncounterAura(target, SPELL_FACE_RAGE_JUMP_DMG, me->GetGUID());
+        }
+        for (uint32 spellId : { uint32(SPELL_FACE_RAGE_DUMMY_10N), uint32(SPELL_FACE_RAGE_DUMMY_25N),
+                                uint32(SPELL_FACE_RAGE_DUMMY_10H), uint32(SPELL_FACE_RAGE_DUMMY_25H) })
+            me->RemoveAurasDueToSpell(spellId);
+        _faceTarget.Clear();
+        _jumping = false;
+        _mauling = false;
+        me->GetThreatManager().ClearFixate();
+        if (reschedule)
+            _events.RescheduleEvent(EVENT_FACE_RAGE, 27000);
+    }
+
     void DamageTaken(Unit* who, uint32& damage) override
     {
-        if (!who || who->GetTypeId() != TYPEID_PLAYER)
+        if (!_mauling || !who || damage < Shannox::BreakFaceRageDamage(Is25ManRaid()))
             return;
-
-        if (AuraEffect const* aurEff = me->GetAuraEffect(FaceRageDummy(), EFFECT_1))
+        // Les familiers peuvent aussi porter le coup qui libere la victime.
+        Player* player = who->GetCharmerOrOwnerPlayerOrPlayerItself();
+        if (!player)
+            return;
+        EndFaceRage(true);
+        if (player->IsAlive())
         {
-            if (int32(damage) >= aurEff->GetAmount())
-            {
-                me->InterruptSpell(CURRENT_CHANNELED_SPELL, false);
-                ResetThreatList();
-                DoCast(who, SPELL_RAGE, true);
-                AddThreat(who, 10000000.0f);
-                AttackStart(who);
-                _events.RescheduleEvent(EVENT_FACE_RAGE, 27000);
-                me->RemoveAurasDueToSpell(FaceRageDummy());
-            }
+            DoCast(player, SPELL_RAGE, true);
+            _rageTimer = 15000;
+            Focus(player);
         }
     }
 
-    void MovementInform(uint32 /*type*/, uint32 id) override
+    void MovementInform(uint32 type, uint32 id) override
     {
-        if (id == EVENT_JUMP)
-            if (Unit* victim = me->GetVictim())
-                DoCast(victim, SPELL_FACE_RAGE_JUMP_DMG, true);
+        if (type != EFFECT_MOTION_TYPE || id != EVENT_JUMP || !_jumping)
+            return;
+        _jumping = false;
+        Unit* target = ObjectAccessor::GetUnit(*me, _faceTarget);
+        if (!target || !target->IsAlive() || IsInCrystalPrison(me))
+        {
+            EndFaceRage(true);
+            return;
+        }
+        if (DoCast(target, SPELL_FACE_RAGE_JUMP_DMG) != SPELL_CAST_OK)
+        {
+            EndFaceRage(true);
+            return;
+        }
+        _mauling = true;
+        // L'effet declenche normalement cette aura ; ne pas la dupliquer.
+        if (!me->HasAura(FaceRageDummy()))
+            DoCastSelf(FaceRageDummy(), true);
     }
+
+    void JustDied(Unit* /*killer*/) override { EndFaceRage(false); }
+    void LeavingWorld() override { EndFaceRage(false); }
 
     void UpdateAI(uint32 diff) override
     {
-        if (!UpdateVictim())
+        if (!EncounterInProgress(me))
             return;
-
         _events.Update(diff);
+        if (_rageTimer)
+            _rageTimer = _rageTimer > diff ? _rageTimer - diff : 0;
 
-        if (me->HasUnitState(UNIT_STATE_CASTING))
+        if (_jumping)
+        {
+            if (IsInCrystalPrison(me) || _jumpTimer <= diff)
+                EndFaceRage(true);
+            else
+                _jumpTimer -= diff;
+            return;
+        }
+
+        if (_mauling)
+        {
+            Unit* target = ObjectAccessor::GetUnit(*me, _faceTarget);
+            if (IsInCrystalPrison(me) || !target || !target->IsAlive() ||
+                !me->GetCurrentSpell(CURRENT_CHANNELED_SPELL) ||
+                !target->HasAura(DifficultySpell(SPELL_FACE_RAGE_JUMP_DMG, me), me->GetGUID()))
+                EndFaceRage(true);
+            else
+                return; // Pas d'attaques automatiques pendant Face Rage.
+        }
+
+        if (!UpdateVictim() || IsInCrystalPrison(me) || me->HasUnitState(UNIT_STATE_CASTING | UNIT_STATE_STUNNED))
             return;
 
         while (uint32 eventId = _events.ExecuteEvent())
         {
             switch (eventId)
             {
-                case EVENT_SEPARATION_ANXIETY:
-                    if (!me->FindNearestCreature(BOSS_SHANNOX, 80.0f) && !me->HasAura(SPELL_SEPARATION_ANXIETY))
-                        DoCastSelf(SPELL_SEPARATION_ANXIETY, true);
-                    _events.ScheduleEvent(EVENT_SEPARATION_ANXIETY, 2000);
-                    break;
                 case EVENT_FACE_RAGE:
+                {
+                    Unit* target = RandomPlayer();
+                    if (!target)
+                    {
+                        _events.ScheduleEvent(EVENT_FACE_RAGE, 1000);
+                        break;
+                    }
                     if (Creature* shannox = GetShannox(me))
                         if (shannox->IsAIEnabled())
                             shannox->AI()->Talk(SAY_DOG);
-                    DoCastVictim(SPELL_FACE_RAGE);
-                    break;
+                    Focus(target);
+                    _faceTarget = target->GetGUID();
+                    _rageTimer = 0;
+                    _jumping = true;
+                    _jumpTimer = 5000;
+                    if (DoCast(target, SPELL_FACE_RAGE) != SPELL_CAST_OK)
+                        EndFaceRage(true);
+                    return;
+                }
                 case EVENT_CHANGE_TARGET:
-                    if (!(me->GetVictim() && me->GetVictim()->HasAura(SPELL_RAGE)) && !me->HasAura(FaceRageDummy()))
-                    {
-                        // n'importe qui sauf le tank de Shannox si possible
-                        Unit* target = nullptr;
-                        if (Creature* shannox = GetShannox(me))
-                            if (shannox->IsAIEnabled())
-                                target = shannox->AI()->SelectTarget(SELECT_TARGET_RANDOM, 1, 0.0f, true);
-                        if (!target)
-                            target = SelectTarget(SELECT_TARGET_RANDOM, 0, 0.0f, true);
-                        if (target)
-                        {
-                            ResetThreatList();
-                            AddThreat(target, 10000000.0f);
-                            AttackStart(target);
-                        }
-                    }
+                    if (!_rageTimer)
+                        Focus(RandomPlayer());
                     _events.ScheduleEvent(EVENT_CHANGE_TARGET, 7000);
                     break;
                 default:
                     break;
             }
         }
-
         DoMeleeAttackIfReady();
     }
 
 private:
     EventMap _events;
+    ObjectGuid _faceTarget;
+    uint32 _jumpTimer = 0;
+    uint32 _rageTimer = 0;
+    bool _jumping = false;
+    bool _mauling = false;
 };
 
 struct npc_shannox_spear_of_shannox : public ScriptedAI
@@ -781,13 +1162,29 @@ struct npc_shannox_spear_of_shannox : public ScriptedAI
 
     void Reset() override
     {
+        _landed = false;
+        _impactWatchdog = 8000;
+        // NON_ATTACKABLE would reject the delayed 100002 impact in Spell.cpp.
+        me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
         DoCastSelf(SPELL_SPEAR_TARGET, true);
     }
 
+    void DamageTaken(Unit* /*attacker*/, uint32& damage) override { damage = 0; }
+
     void SpellHit(WorldObject* /*caster*/, SpellInfo const* spellInfo) override
     {
-        if (spellInfo->Id != SPELL_HURL_SPEAR_DMG && spellInfo->GetFirstRankSpell()->Id != SPELL_HURL_SPEAR_DMG)
+        if (_landed || (spellInfo->Id != SPELL_HURL_SPEAR_DMG &&
+            spellInfo->Id != DifficultySpell(SPELL_HURL_SPEAR_DMG, me)))
             return;
+        Land();
+    }
+
+    void Land()
+    {
+        if (_landed)
+            return;
+        _landed = true;
 
         // Dragonwrath : la lance charge les focus de pierre de braise proches
         std::list<Creature*> foci;
@@ -809,55 +1206,137 @@ struct npc_shannox_spear_of_shannox : public ScriptedAI
         if (Creature* riplimb = me->FindNearestCreature(NPC_RIPLIMB, 300.0f))
         {
             if (riplimb->IsAIEnabled())
+            {
+                riplimb->AI()->SetGUID(me->GetGUID(), DATA_SPEAR_GUID);
                 riplimb->AI()->DoAction(ACTION_HURL_SPEAR);
-            riplimb->GetMotionMaster()->MovePoint(POINT_SPEAR_OF_SHANNOX, me->GetPosition());
+            }
         }
     }
 
-    void UpdateAI(uint32 /*diff*/) override { }
+    void UpdateAI(uint32 diff) override
+    {
+        if (!EncounterInProgress(me))
+        {
+            me->DespawnOrUnsummon();
+            return;
+        }
+        if (!_landed)
+        {
+            if (_impactWatchdog > diff)
+                _impactWatchdog -= diff;
+            else
+            {
+                // Missing DBC/script target binding: fail visibly, not by
+                // silently running the entire fight without a spear.
+                TC_LOG_ERROR("scripts", "Shannox: spear impact callback missing; restoring weapon. Check spell 100002 and difficulty mappings.");
+                if (Creature* shannox = GetShannox(me))
+                    if (shannox->IsAIEnabled())
+                        shannox->AI()->DoAction(ACTION_SPEAR_RETURNED);
+                me->DespawnOrUnsummon();
+            }
+        }
+    }
+
+private:
+    bool _landed = false;
+    uint32 _impactWatchdog = 8000;
 };
 
-// Pièges : armés au bout de 3 s, déclenchés par un joueur ou un chien (sauf chien « méfiant »)
+// Pieges : 2 secondes d'armement ; une seule cible eligible par declenchement.
 struct npc_shannox_trap_base : public ScriptedAI
 {
-    npc_shannox_trap_base(Creature* creature, uint32 spellId) : ScriptedAI(creature), _spellId(spellId), _readyTimer(3000), _ready(false), _triggered(false)
+    npc_shannox_trap_base(Creature* creature, uint32 spellId) : ScriptedAI(creature), _spellId(spellId)
     {
         SetCombatMovement(false);
         me->SetReactState(REACT_PASSIVE);
     }
 
+    void Reset() override
+    {
+        _readyTimer = Shannox::TrapArmTime;
+        _triggered = false;
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE);
+        RemoveDisarmObject();
+        uint32 objectEntry = _spellId == SPELL_IMMOLATION_TRAP_DMG ?
+            Shannox::ImmolationDisarmObject : Shannox::CrystalDisarmObject;
+        if (GameObject* object = me->SummonGameObject(objectEntry, me->GetPosition(), QuaternionData(), 0))
+        {
+            if (Creature* shannox = GetShannox(me))
+                object->SetFaction(shannox->GetFaction());
+            _disarmObject = object->GetGUID();
+        }
+        else
+            TC_LOG_ERROR("scripts", "Shannox: missing disarm GO %u; apply the RC1 world SQL.", objectEntry);
+    }
+
+    void RemoveDisarmObject()
+    {
+        if (GameObject* object = ObjectAccessor::GetGameObject(*me, _disarmObject))
+            object->Delete();
+        _disarmObject.Clear();
+    }
+
+    void LeavingWorld() override { RemoveDisarmObject(); }
     virtual void OnTrigger(Unit* /*victim*/) { }
+
+    bool Eligible(Unit* unit) const
+    {
+        if (!unit || !unit->IsAlive() || IsInCrystalPrison(unit))
+            return false;
+        if (Player* player = unit->ToPlayer())
+            return !player->IsGameMaster();
+        if (IsWary(unit))
+            return false;
+        if (unit->GetEntry() == NPC_RIPLIMB)
+            return unit->IsAIEnabled() && unit->GetAI()->GetData(DATA_CAN_TRIGGER_TRAP);
+        return unit->GetEntry() == NPC_RAGEFACE;
+    }
 
     void UpdateAI(uint32 diff) override
     {
+        if (!EncounterInProgress(me))
+        {
+            me->DespawnOrUnsummon();
+            return;
+        }
         if (_triggered)
             return;
-
-        if (!_ready)
+        if (!_disarmObject.IsEmpty())
         {
-            if (_readyTimer <= diff)
-                _ready = true;
-            else
-                _readyTimer -= diff;
+            GameObject* object = ObjectAccessor::GetGameObject(*me, _disarmObject);
+            // The native rogue spell sets GO_JUST_DEACTIVATED (or deletes it).
+            if (!object || object->getLootState() == GO_JUST_DEACTIVATED)
+            {
+                _triggered = true;
+                me->DespawnOrUnsummon();
+                return;
+            }
+        }
+        if (_readyTimer > diff)
+        {
+            _readyTimer -= diff;
             return;
         }
+        _readyTimer = 0;
 
-        Unit* victim = me->SelectNearestPlayer(2.0f);
-        if (!victim)
+        Unit* victim = nullptr;
+        for (auto const& reference : me->GetMap()->GetPlayers())
         {
-            for (uint32 entry : { uint32(NPC_RIPLIMB), uint32(NPC_RAGEFACE) })
-                if (Creature* dog = me->FindNearestCreature(entry, 2.0f))
-                    if (!IsWary(dog))
-                    {
-                        victim = dog;
-                        break;
-                    }
+            Player* player = reference.GetSource();
+            if (Eligible(player) && me->IsWithinDistInMap(player, 2.0f) &&
+                (!victim || me->GetExactDist(player) < me->GetExactDist(victim)))
+                victim = player;
         }
-
+        for (uint32 entry : { uint32(NPC_RIPLIMB), uint32(NPC_RAGEFACE) })
+            if (Creature* dog = me->FindNearestCreature(entry, 2.0f))
+                if (Eligible(dog) && (!victim || me->GetExactDist(dog) < me->GetExactDist(victim)))
+                    victim = dog;
         if (!victim)
             return;
 
         _triggered = true;
+        RemoveDisarmObject();
+        // Self-targeted effects retain the native encounter visuals and auras.
         victim->CastSpell(victim, _spellId, true);
         OnTrigger(victim);
         me->DespawnOrUnsummon(1000);
@@ -865,9 +1344,9 @@ struct npc_shannox_trap_base : public ScriptedAI
 
 protected:
     uint32 _spellId;
-    uint32 _readyTimer;
-    bool _ready;
-    bool _triggered;
+    uint32 _readyTimer = Shannox::TrapArmTime;
+    ObjectGuid _disarmObject;
+    bool _triggered = false;
 };
 
 struct npc_shannox_immolation_trap : public npc_shannox_trap_base
@@ -877,7 +1356,7 @@ struct npc_shannox_immolation_trap : public npc_shannox_trap_base
     void OnTrigger(Unit* victim) override
     {
         if (victim->GetEntry() == NPC_RIPLIMB || victim->GetEntry() == NPC_RAGEFACE)
-            victim->CastSpell(victim, SPELL_WARY_10N, true);
+            victim->CastSpell(victim, SPELL_WARY_10N, true); // La core resout SpellDifficulty.dbc.
     }
 };
 
@@ -887,93 +1366,109 @@ struct npc_shannox_crystal_prison_trap : public npc_shannox_trap_base
 
     void OnTrigger(Unit* victim) override
     {
-        if (Creature* prison = me->SummonCreature(NPC_CRYSTAL_PRISON, victim->GetPosition(), TEMPSUMMON_MANUAL_DESPAWN))
-            if (prison->IsAIEnabled())
-                prison->AI()->SetGUID(victim->GetGUID(), victim->GetTypeId() == TYPEID_PLAYER ? DATA_TRAPPED_PLAYER : DATA_TRAPPED_DOG);
+        if (!IsInCrystalPrison(victim))
+            return;
+        if (Creature* shannox = GetShannox(me))
+        {
+            // Le boss possede la prison : elle sera nettoyee au wipe / kill.
+            if (Creature* prison = shannox->SummonCreature(NPC_CRYSTAL_PRISON, victim->GetPosition(), TEMPSUMMON_MANUAL_DESPAWN))
+            {
+                if (prison->IsAIEnabled())
+                {
+                    prison->AI()->SetGUID(victim->GetGUID(), victim->IsPlayer() ? DATA_TRAPPED_PLAYER : DATA_TRAPPED_DOG);
+                    return;
+                }
+                prison->DespawnOrUnsummon();
+            }
+        }
+        // Une invocation ratee ne doit pas emprisonner definitivement la cible.
+        RemoveEncounterAura(victim, SPELL_CRYSTAL_PRISON_TRAP);
     }
 };
 
-// Prison de cristal : à détruire pour libérer le joueur ; un chien se libère seul au bout de 10 s
 struct npc_shannox_crystal_prison : public ScriptedAI
 {
-    npc_shannox_crystal_prison(Creature* creature) : ScriptedAI(creature), _checkTimer(1000), _dog(false), _dogTimer(0), _done(false)
+    npc_shannox_crystal_prison(Creature* creature) : ScriptedAI(creature)
     {
         SetCombatMovement(false);
-    }
-
-    void Reset() override
-    {
+        me->setRegeneratingHealth(false);
         me->SetReactState(REACT_PASSIVE);
+        me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE);
     }
 
     void SetGUID(ObjectGuid const& guid, int32 type) override
     {
         _trapped = guid;
-        _checkTimer = 1000;
-        if (type == DATA_TRAPPED_DOG)
-        {
-            _dog = true;
-            _dogTimer = 10000;
-        }
+        _dog = type == DATA_TRAPPED_DOG;
     }
 
-    void Release()
+    void FreeTarget(bool reward)
     {
         if (_done)
             return;
         _done = true;
-
-        if (!_dog)
-            DoCastSelf(SPELL_CREATE_EMBERSTONE_FRAGMENT, true);
-
         if (Unit* unit = ObjectAccessor::GetUnit(*me, _trapped))
         {
-            unit->RemoveAurasByType(SPELL_AURA_MOD_STUN);
-            if (unit->GetEntry() == NPC_RIPLIMB || unit->GetEntry() == NPC_RAGEFACE)
+            RemoveEncounterAura(unit, SPELL_CRYSTAL_PRISON_TRAP);
+            if (_dog && unit->IsAlive() && EncounterInProgress(me))
                 unit->CastSpell(unit, SPELL_WARY_10N, true);
+            else if (!_dog && reward && EncounterInProgress(me))
+                DoCastSelf(SPELL_CREATE_EMBERSTONE_FRAGMENT, true);
         }
         _trapped.Clear();
-        me->DespawnOrUnsummon(800);
     }
 
     void JustDied(Unit* /*killer*/) override
     {
-        Release();
+        FreeTarget(true);
+        me->DespawnOrUnsummon(800);
     }
+
+    void LeavingWorld() override { FreeTarget(false); }
 
     void UpdateAI(uint32 diff) override
     {
-        if (_done || _trapped.IsEmpty())
+        if (_done)
+            return;
+        if (!EncounterInProgress(me))
+        {
+            FreeTarget(false);
+            me->DespawnOrUnsummon();
+            return;
+        }
+        if (_trapped.IsEmpty())
             return;
 
-        if (_checkTimer <= diff)
+        Unit* unit = ObjectAccessor::GetUnit(*me, _trapped);
+        if (!unit || !unit->IsAlive() || !IsInCrystalPrison(unit))
         {
-            Unit* unit = ObjectAccessor::GetUnit(*me, _trapped);
-            if (!unit || !unit->IsAlive() || !unit->HasAuraType(SPELL_AURA_MOD_STUN))
-            {
-                Release();
-                return;
-            }
-            _checkTimer = 1000;
+            FreeTarget(false);
+            me->DespawnOrUnsummon();
+            return;
         }
-        else
-            _checkTimer -= diff;
+        if (!_dog)
+            return; // Un joueur doit etre libere par la destruction de la prison.
 
-        if (_dog)
+        _damageTimer += diff;
+        while (_damageTimer >= 1000 && !_done)
         {
-            if (_dogTimer <= diff)
-                Release();
+            _damageTimer -= 1000;
+            uint32 damage = Shannox::CrystalDecayDamage(me->GetMaxHealth());
+            if (me->GetHealth() <= damage)
+            {
+                FreeTarget(false);
+                me->DespawnOrUnsummon();
+            }
             else
-                _dogTimer -= diff;
+                me->SetHealth(me->GetHealth() - damage);
         }
     }
 
 private:
     ObjectGuid _trapped;
-    uint32 _checkTimer;
-    bool _dog;
-    uint32 _dogTimer;
-    bool _done;
+    uint32 _damageTimer = 0;
+    bool _dog = false;
+    bool _done = false;
 };
 
 // 101111 Détermination obstinée : la vitesse de Riplimb augmente pendant qu'il rapporte la lance
@@ -983,13 +1478,53 @@ class spell_shannox_dogged_determination : public AuraScript
     {
         if (AuraEffect* eff = GetAura()->GetEffect(EFFECT_0))
             if (eff->GetAmount() < 100)
-                eff->ChangeAmount(eff->GetAmount() + 5);
+                eff->ChangeAmount(std::min<int32>(100, eff->GetAmount() + 5));
     }
 
     void Register() override
     {
         OnEffectPeriodic.Register(&spell_shannox_dogged_determination::PeriodicTick, EFFECT_1, SPELL_AURA_PERIODIC_DUMMY);
     }
+};
+
+// Le passif DBC declenche 100656 ; ce filtre exclut Face Rage et les coups rates.
+class spell_shannox_feeding_frenzy : public AuraScript
+{
+    bool CheckProc(ProcEventInfo& eventInfo)
+    {
+        return (eventInfo.GetTypeMask() & PROC_FLAG_DEAL_MELEE_SWING) &&
+            (eventInfo.GetHitMask() & (PROC_HIT_NORMAL | PROC_HIT_CRITICAL | PROC_HIT_BLOCK | PROC_HIT_ABSORB));
+    }
+
+    void Register() override
+    {
+        DoCheckProc.Register(&spell_shannox_feeding_frenzy::CheckProc);
+    }
+};
+
+// 99947: the DBC supplies the starting amount/500ms trigger, not the ramp.
+// Do not trigger 99948 again here: the core performs exactly one native tick.
+class spell_shannox_face_rage : public AuraScript
+{
+    bool Load() override
+    {
+        return GetCaster() && GetCaster()->GetEntry() == NPC_RAGEFACE;
+    }
+
+    void UpdatePeriodic(AuraEffect* effect)
+    {
+        if (!_initialAmount)
+            _initialAmount = effect->GetAmount();
+        effect->SetAmount(Shannox::FaceRageTickAmount(_initialAmount, effect->GetTickNumber()));
+    }
+
+    void Register() override
+    {
+        OnEffectUpdatePeriodic.Register(&spell_shannox_face_rage::UpdatePeriodic,
+            EFFECT_1, SPELL_AURA_PERIODIC_TRIGGER_SPELL_WITH_VALUE);
+    }
+
+    int32 _initialAmount = 0;
 };
 
 class achievement_bucket_list : public AchievementCriteriaScript
@@ -1023,5 +1558,7 @@ void AddSC_boss_shannox()
     RegisterFirelandsCreatureAI(npc_shannox_crystal_prison_trap);
     RegisterFirelandsCreatureAI(npc_shannox_crystal_prison);
     RegisterSpellScript(spell_shannox_dogged_determination);
+    RegisterSpellScript(spell_shannox_feeding_frenzy);
+    RegisterSpellScript(spell_shannox_face_rage);
     new achievement_bucket_list();
 }
