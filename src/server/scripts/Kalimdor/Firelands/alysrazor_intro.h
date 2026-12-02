@@ -7,9 +7,8 @@
  * Free Software Foundation; either version 2 of the License, or (at your
  * option) any later version.
  *
- * Alysrazor INTRO ONLY. This does not implement the raid encounter.
- * The summoned preview is deliberately passive and cannot be killed normally.
- * No boss state is set and no raid reward/progression is granted.
+ * Intro controller paired with Alysrazor Combat RC1. The old passive preview
+ * factory has been removed. Combat/loot are owned exclusively by BossAI.
  */
 
 #ifndef AZIMOV_ALYSRAZOR_INTRO_H
@@ -40,7 +39,7 @@ constexpr uint32 RootsSpell = 100555;
 constexpr uint32 FireHawkDisplay = 38013;
 constexpr uint32 RoleQuery = 0xA170;
 constexpr uint32 StaghelmRole = 0xA171;
-constexpr uint32 PreviewRole = 0xA172;
+constexpr uint32 CombatRole = 0xA173;
 constexpr uint32 ProtectedFlags = UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC;
 constexpr float TriggerRadius = 20.0f;
 constexpr float AudienceRadius = 100.0f;
@@ -111,78 +110,6 @@ inline void SayLine(Creature* actor, uint8 group, char const* fallback, uint32 s
     }
 }
 
-struct npc_alysrazor_intro_preview : public ScriptedAI
-{
-    explicit npc_alysrazor_intro_preview(Creature* creature) : ScriptedAI(creature) { }
-
-    uint32 GetData(uint32 type) const override { return type == RoleQuery ? PreviewRole : 0; }
-
-    void Reset() override
-    {
-        _moving = false;
-        _watchdog = 0;
-        if (!CorrectActor(me, AlysrazorEntry))
-            return;
-        SetCombatMovement(false);
-        ProtectActor(me);
-        me->CombatStop(true);
-        me->SetCanFly(true);
-        me->SetDisableGravity(true);
-    }
-
-    void AttackStart(Unit* /*target*/) override { }
-    void MoveInLineOfSight(Unit* /*who*/) override { }
-    void DamageTaken(Unit* /*attacker*/, uint32& damage) override { damage = 0; }
-    void JustEngagedWith(Unit* /*who*/) override { me->CombatStop(true); }
-
-    // Preserve the cinematic flight started by IsSummonedBy.
-    void JustAppeared() override { }
-
-    void IsSummonedBy(Unit* summoner) override
-    {
-        Creature* owner = summoner ? summoner->ToCreature() : nullptr;
-        if (!CorrectActor(me, AlysrazorEntry) || !owner || owner->GetEntry() != StaghelmEntry
-            || !owner->AI() || owner->AI()->GetData(RoleQuery) != StaghelmRole)
-        {
-            TC_LOG_ERROR("scripts", "Alysrazor intro RC1: rejected preview without its intro controller.");
-            me->DespawnOrUnsummon();
-            return;
-        }
-        me->setActive(true);
-        SayLine(me, 240, "I serve a new master now, mortals!", 24426);
-        _moving = true;
-        _watchdog = 15000;
-        // Only aerial movement bypasses ground pathfinding; no global flag change.
-        me->GetMotionMaster()->MovePoint(PointPreview, PreviewPosition, false, 18.0f);
-    }
-
-    void MovementInform(uint32 type, uint32 point) override
-    {
-        if (type == POINT_MOTION_TYPE && point == PointPreview && _moving
-            && me->GetExactDist(&PreviewPosition) <= 3.0f)
-        {
-            _moving = false;
-            _watchdog = 0;
-            // Remain in the air, passive. There is no fabricated phase-one fight.
-        }
-    }
-
-    void UpdateAI(uint32 diff) override
-    {
-        if (_moving && Expired(_watchdog, diff))
-        {
-            _moving = false;
-            me->GetMotionMaster()->Clear();
-            me->GetMotionMaster()->MoveIdle();
-            TC_LOG_ERROR("scripts", "Alysrazor intro RC1: preview flight watchdog; encounter remains disabled.");
-        }
-    }
-
-private:
-    bool _moving = false;
-    uint32 _watchdog = 0;
-};
-
 struct npc_alysrazor_intro_staghelm : public ScriptedAI
 {
     explicit npc_alysrazor_intro_staghelm(Creature* creature) : ScriptedAI(creature), _summons(creature) { }
@@ -199,6 +126,15 @@ struct npc_alysrazor_intro_staghelm : public ScriptedAI
 
     void Reset() override
     {
+        // A reset of the hidden cinematic controller must never erase a live
+        // encounter, its retry feather, or its real loot-bearing corpse.
+        if ((_stage == Stage::Departing || _stage == Stage::Complete) && !_preview.IsEmpty())
+            if (Creature* boss = ObjectAccessor::GetCreature(*me, _preview))
+                if (boss->AI() && boss->AI()->GetData(RoleQuery) == CombatRole)
+                {
+                    HideController();
+                    return;
+                }
         bool const recoveringFlight = _stage == Stage::TakingOff || _stage == Stage::Departing || _stage == Stage::Complete;
         ReleaseRoots();
         _summons.DespawnAll();
@@ -240,7 +176,7 @@ struct npc_alysrazor_intro_staghelm : public ScriptedAI
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override { damage = 0; }
     void JustEngagedWith(Unit* /*who*/) override { me->CombatStop(true); }
     void EnterEvadeMode(EvadeReason /*why*/) override { Reset(); }
-    void JustDied(Unit* /*killer*/) override { ReleaseRoots(); _summons.DespawnAll(); }
+    void JustDied(Unit* /*killer*/) override { ReleaseRoots(); }
 
     void JustSummoned(Creature* summon) override { _summons.Summon(summon); }
     void SummonedCreatureDespawn(Creature* summon) override { _summons.Despawn(summon); }
@@ -315,16 +251,16 @@ struct npc_alysrazor_intro_staghelm : public ScriptedAI
         ReleaseRoots();
         if (ExistingAlysrazor())
         {
-            TC_LOG_ERROR("scripts", "Alysrazor intro RC1: a boss appeared during the scene; preserving it and cancelling the preview.");
+            TC_LOG_ERROR("scripts", "Alysrazor intro RC1: a boss appeared during the scene; preserving it and cancelling this summon.");
             HideController();
             return;
         }
         Creature* preview = me->SummonCreature(AlysrazorEntry, EmergencePosition, TEMPSUMMON_MANUAL_DESPAWN);
-        if (!preview || !preview->AI() || preview->AI()->GetData(RoleQuery) != PreviewRole)
+        if (!preview || !preview->AI() || preview->AI()->GetData(RoleQuery) != CombatRole)
         {
             if (preview)
                 preview->DespawnOrUnsummon(); // Only our newly created summon.
-            TC_LOG_ERROR("scripts", "Alysrazor intro RC1: summon failed or preview ScriptName missing; resetting safely.");
+            TC_LOG_ERROR("scripts", "Alysrazor intro RC1: summon failed or combat ScriptName missing; resetting safely.");
             Reset();
             _retryMs = 10000;
             return;
@@ -344,7 +280,7 @@ struct npc_alysrazor_intro_staghelm : public ScriptedAI
         me->GetMotionMaster()->MoveIdle();
         me->SetVisible(false);
         // Keep this one hidden controller active for this map's lifetime so a
-        // grid unload/reload cannot restart the scene and duplicate the preview.
+        // grid unload/reload cannot restart the scene and duplicate the encounter.
         // Nothing is written to the instance save or the WORLD database.
     }
 
@@ -381,6 +317,7 @@ struct npc_alysrazor_intro_staghelm : public ScriptedAI
             _audienceGrace = 3000;
         else if (Expired(_audienceGrace, diff))
         {
+            if (_stage == Stage::Departing) { HideController(); return; }
             Reset();
             return;
         }
@@ -445,20 +382,9 @@ public:
     }
 };
 
-class alysrazor_intro_preview_script : public CreatureScript
-{
-public:
-    alysrazor_intro_preview_script() : CreatureScript("npc_alysrazor_intro_preview") { }
-    CreatureAI* GetAI(Creature* creature) const override
-    {
-        return CorrectActor(creature, AlysrazorEntry) ? GetFirelandsAI<npc_alysrazor_intro_preview>(creature) : nullptr;
-    }
-};
-
 inline void RegisterIntroScripts()
 {
     new alysrazor_intro_staghelm_script();
-    new alysrazor_intro_preview_script();
 }
 }
 
