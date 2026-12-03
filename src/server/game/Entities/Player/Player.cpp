@@ -17,6 +17,7 @@
 
 #include "Player.h"
 #include "AzimovForge.h"
+#include "AzimovCube.h"
 #include <algorithm>
 #include <array>
 #include "CustomStats.h"
@@ -7942,6 +7943,9 @@ void Player::ApplyEquipSpell(SpellInfo const* spellInfo, Item* item, bool apply,
         else
             RemoveAurasDueToSpell(spellInfo->Id);           // un-apply spell (item set case)
     }
+
+    // Azimov : pas de cumul entre un objet porté et le même pouvoir du Cube d'Azimov
+    AzimovCube::OnEquipSpell(this, spellInfo->Id, item, apply);
 }
 
 void Player::UpdateEquipSpellsAtFormChange()

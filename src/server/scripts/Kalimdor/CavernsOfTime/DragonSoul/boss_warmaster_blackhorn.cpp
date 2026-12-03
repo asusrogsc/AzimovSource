@@ -1196,11 +1196,12 @@ struct npc_ds_goriona : public ScriptedAI
     }
 
     // Assaut crépusculaire : les dégâts sont partagés entre les joueurs dans la zone (7 m) et le Brûleciel.
-    // Calcul fait ici pour ne pas dépendre du ciblage du sort de dégâts.
-    void OnSpellCastFinished(SpellInfo const* spell, SpellFinishReason reason) override
+    // Appelé par spell_ds_twilight_onslaught à l'IMPACT du projectile (et plus à la fin de l'incantation :
+    // le projectile met plusieurs secondes à traverser, les dégâts tombaient avant qu'il n'arrive).
+    void OnslaughtImpact(Position const* impactPos)
     {
-        if (spell->Id != SPELL_TWILIGHT_ONSLAUGHT || reason != SPELL_FINISHED_SUCCESSFUL_CAST)
-            return;
+        if (impactPos)
+            _onslaughtPos.Relocate(*impactPos);
 
         uint32 total = 800000;
         switch (me->GetMap()->GetDifficulty())
@@ -1554,15 +1555,49 @@ class spell_ds_twilight_barrage_damage : public SpellScript
     void FilterTargets(std::list<WorldObject*>& targets)
     {
         targets.remove_if([](WorldObject* target) { return !target->IsPlayer(); });
-        if (targets.empty())
-            if (Unit* caster = GetCaster())
-                DamageShip(caster, uint32(GetSpellInfo()->Effects[EFFECT_0].CalcValue(caster) * 3 / 2));
+        // personne dans la zone : le navire encaisse, mais à l'impact (HandleImpact), pas au ciblage
+        _hitShip = targets.empty();
+    }
+
+    void HandleImpact(SpellEffIndex /*effIndex*/)
+    {
+        if (!_hitShip)
+            return;
+        _hitShip = false;
+        if (Unit* caster = GetCaster())
+            DamageShip(caster, uint32(GetSpellInfo()->Effects[EFFECT_0].CalcValue(caster) * 3 / 2));
     }
 
     void Register() override
     {
         OnObjectAreaTargetSelect.Register(&spell_ds_twilight_barrage_damage::FilterTargets, EFFECT_0, TARGET_UNIT_DEST_AREA_ENEMY);
+        OnEffectHit.Register(&spell_ds_twilight_barrage_damage::HandleImpact, EFFECT_0, SPELL_EFFECT_ANY);
     }
+
+    bool _hitShip = false;
+};
+
+// 107588 - Twilight Onslaught : le partage des dégâts se fait quand le projectile touche le pont
+class spell_ds_twilight_onslaught : public SpellScript
+{
+    void HandleImpact(SpellEffIndex /*effIndex*/)
+    {
+        if (_done)
+            return;
+        _done = true;
+
+        if (Creature* goriona = GetCaster() ? GetCaster()->ToCreature() : nullptr)
+            if (goriona->GetEntry() == NPC_GORIONA)
+                if (npc_ds_goriona* ai = dynamic_cast<npc_ds_goriona*>(goriona->AI()))
+                    ai->OnslaughtImpact(GetExplTargetDest() ? static_cast<Position const*>(GetExplTargetDest()) : nullptr);
+    }
+
+    void Register() override
+    {
+        OnEffectHit.Register(&spell_ds_twilight_onslaught::HandleImpact, EFFECT_ALL, SPELL_EFFECT_ANY);
+    }
+
+    bool _done = false;
 };
 
 // 106401 - Twilight Onslaught (dégâts) : n'est plus utilisé, Goriona calcule le partage elle-même
@@ -1584,8 +1619,12 @@ class [[maybe_unused]] spell_ds_twilight_onslaught_damage : public SpellScript
 // 110153 - Broadside (héroïque) : 20 % de la vie actuelle du Brûleciel
 class spell_ds_broadside : public SpellScript
 {
-    void HandleAfterCast()
+    // à l'impact des boulets, plus à la fin de l'incantation
+    void HandleImpact(SpellEffIndex /*effIndex*/)
     {
+        if (_done)
+            return;
+        _done = true;
         if (Unit* caster = GetCaster())
             if (Creature* ship = GetShip(caster))
                 DamageShip(caster, ship->CountPctFromCurHealth(20));
@@ -1593,8 +1632,10 @@ class spell_ds_broadside : public SpellScript
 
     void Register() override
     {
-        AfterCast.Register(&spell_ds_broadside::HandleAfterCast);
+        OnEffectHit.Register(&spell_ds_broadside::HandleImpact, EFFECT_ALL, SPELL_EFFECT_ANY);
     }
+
+    bool _done = false;
 };
 
 // 110214 - Consuming Shroud : une seule cible, pas les tanks
@@ -1647,6 +1688,7 @@ void AddSC_boss_warmaster_blackhorn()
     RegisterDragonSoulCreatureAI(npc_ds_twilight_infiltrator);
     RegisterDragonSoulCreatureAI(npc_ds_twilight_sapper);
     RegisterSpellScript(spell_ds_twilight_barrage_damage);
+    RegisterSpellScript(spell_ds_twilight_onslaught);
     RegisterSpellScript(spell_ds_broadside);
     RegisterSpellScript(spell_ds_consuming_shroud);
     RegisterSpellScript(spell_ds_blackhorn_vengeance);

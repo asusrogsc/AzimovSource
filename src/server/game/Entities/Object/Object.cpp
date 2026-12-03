@@ -16,6 +16,7 @@
  */
 
 #include "Object.h"
+#include "AzimovCube.h"
 #include "BattlefieldMgr.h"
 #include "Battleground.h"
 #include "CellImpl.h"
@@ -1742,6 +1743,10 @@ bool WorldObject::CanSeeOrDetect(WorldObject const* obj, bool ignoreStealth, boo
         return true;
 
     if (obj->IsNeverVisible() || CanNeverSee(obj))
+        return false;
+
+    // Azimov : le Cube d'Azimov n'apparaît qu'après le haut fait requis
+    if (AzimovCube::IsHiddenFor(this, obj))
         return false;
 
     if (obj->IsAlwaysVisibleFor(this) || CanAlwaysSee(obj))

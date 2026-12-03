@@ -16,6 +16,7 @@
  */
 
 #include "AchievementMgr.h"
+#include "AzimovCube.h"
 #include "AchievementPackets.h"
 #include "ArenaTeamMgr.h"
 #include "Battleground.h"
@@ -1906,6 +1907,9 @@ void AchievementMgr<Player>::CompletedAchievement(AchievementEntry const* achiev
 
     UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_COMPLETE_ACHIEVEMENT, achievement->ID, 0, 0, nullptr, referencePlayer);
     UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_EARN_ACHIEVEMENT_POINTS, achievement->Points, 0, 0, nullptr, referencePlayer);
+
+    // Azimov : fait apparaître le Cube d'Azimov si c'est le haut fait requis
+    AzimovCube::OnAchievementCompleted(GetOwner(), achievement->ID);
 
     // reward items and titles if any
     AchievementReward const* reward = sAchievementMgr->GetAchievementReward(achievement);

@@ -57,6 +57,7 @@ void AddSC_azimov_glyphe_titan();
 void AddSC_azimov_talents();
 void AddSC_azimov_sujets();
 void AddSC_azimov_zone_repos();
+void AddSC_azimov_cube();
 
 void AddCustomScripts()
 {
@@ -97,4 +98,5 @@ void AddCustomScripts()
 	AddSC_azimov_talents();
 	AddSC_azimov_sujets();
 	AddSC_azimov_zone_repos();
+	AddSC_azimov_cube();
 }

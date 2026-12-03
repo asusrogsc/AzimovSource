@@ -1,0 +1,147 @@
+/*
+ * Azimov - Légendaires en butin du monde : voir AzimovWorldLoot.h.
+ * worldserver.conf :
+ *   Azimov.WorldLoot.Enable = 1
+ *   Azimov.WorldLoot.Chance = 0.01   (chance de loot en pourcent par monstre, pour chaque légendaire)
+ * La colonne chance de la table remplace cette valeur pour un légendaire si elle est > 0 (0 = valeur du .conf).
+ * Lu à chaque monstre : « .reload config » suffit après un changement du .conf.
+ *
+ * Règles :
+ *   - un seul tirage par légendaire et par monstre, quelle que soit la taille du groupe ;
+ *   - le joueur visé est tiré au hasard parmi les membres du groupe proches qui ont une version
+ *     pour leur classe et leur niveau (seul : le joueur lui-même) ;
+ *   - rien sur les monstres gris pour ce joueur, les bestioles, les créatures des joueurs
+ *     (familiers, invocations) ni en champ de bataille / arène ;
+ *   - au plus un légendaire par monstre.
+ */
+
+#include "AzimovWorldLoot.h"
+#include "Config.h"
+#include "Containers.h"
+#include "Creature.h"
+#include "DatabaseEnv.h"
+#include "Formulas.h"
+#include "Group.h"
+#include "Log.h"
+#include "Loot.h"
+#include "LootMgr.h"
+#include "Map.h"
+#include "ObjectMgr.h"
+#include "Player.h"
+#include "Random.h"
+#include <map>
+#include <mutex>
+#include <vector>
+
+namespace
+{
+    struct Version
+    {
+        uint32 classMask;
+        uint8 minLevel;
+        uint32 item;
+        float chance;
+    };
+
+    std::map<uint32, std::vector<Version>> sLegendaries; // légendaire -> versions actives
+    std::once_flag sLoaded;
+
+    void Load()
+    {
+        QueryResult result = WorldDatabase.Query("SELECT legendary, class_mask, min_level, item, chance FROM azimov_world_loot WHERE enabled = 1");
+        if (!result)
+        {
+            TC_LOG_INFO("server.loading", ">> Azimov WorldLoot : table azimov_world_loot vide ou absente, butin du monde désactivé.");
+            return;
+        }
+
+        uint32 count = 0;
+        do
+        {
+            Field* fields = result->Fetch();
+            uint32 item = fields[3].GetUInt32();
+            if (!sObjectMgr->GetItemTemplate(item))
+            {
+                TC_LOG_ERROR("sql.sql", "Azimov WorldLoot : objet %u inconnu (azimov_world_loot), ignoré.", item);
+                continue;
+            }
+            sLegendaries[fields[0].GetUInt16()].push_back({ fields[1].GetUInt32(), fields[2].GetUInt8(), item, fields[4].GetFloat() });
+            ++count;
+        } while (result->NextRow());
+
+        TC_LOG_INFO("server.loading", ">> Azimov WorldLoot : %u versions chargées pour %u légendaires.", count, uint32(sLegendaries.size()));
+    }
+
+    // Version d'un légendaire pour ce joueur : sa classe, et la tranche la plus haute qu'il a atteinte.
+    Version const* FindVersion(std::vector<Version> const& versions, Player const* player)
+    {
+        Version const* best = nullptr;
+        for (Version const& v : versions)
+        {
+            if (!(v.classMask & player->getClassMask()) || v.minLevel > player->getLevel())
+                continue;
+            if (!best || v.minLevel > best->minLevel)
+                best = &v;
+        }
+        return best;
+    }
+}
+
+void AzimovWorldLoot::OnLootGenerated(Creature* creature, Player* looter)
+{
+    if (!creature || !looter || !sConfigMgr->GetBoolDefault("Azimov.WorldLoot.Enable", true))
+        return;
+
+    std::call_once(sLoaded, Load);
+    if (sLegendaries.empty())
+        return;
+
+    // sans table de butin, le butin n'a pas de propriétaire (Loot::AddItem en a besoin)
+    if (!creature->GetCreatureTemplate()->lootid || creature->loot.lootOwnerGUID.IsEmpty())
+        return;
+    if (creature->IsCritter() || creature->IsPet() || creature->GetCharmerOrOwnerGUID().IsPlayer())
+        return;
+    if (creature->GetMap()->IsBattlegroundOrArena())
+        return;
+
+    float const confChance = sConfigMgr->GetFloatDefault("Azimov.WorldLoot.Chance", 0.01f);
+
+    // joueurs qui peuvent être visés
+    std::vector<Player*> players;
+    if (Group* group = looter->GetGroup())
+    {
+        for (GroupReference* itr = group->GetFirstMember(); itr != nullptr; itr = itr->next())
+            if (Player* member = itr->GetSource())
+                if (member->IsInMap(creature) && member->IsAtGroupRewardDistance(creature))
+                    players.push_back(member);
+    }
+    else
+        players.push_back(looter);
+
+    for (auto const& legendary : sLegendaries)
+    {
+        std::vector<std::pair<Player*, Version const*>> candidates;
+        for (Player* player : players)
+        {
+            if (creature->getLevel() <= Trinity::XP::GetGrayLevel(player->getLevel())) // monstre gris pour lui
+                continue;
+            if (Version const* v = FindVersion(legendary.second, player))
+                candidates.emplace_back(player, v);
+        }
+
+        if (candidates.empty())
+            continue;
+
+        auto const& target = Trinity::Containers::SelectRandomContainerElement(candidates);
+        float const chance = target.second->chance > 0.0f ? target.second->chance : confChance;
+        if (chance <= 0.0f || !roll_chance_f(chance))
+            continue;
+
+        LootStoreItem storeItem(target.second->item, 0, 100.0f, false, false, LOOT_MODE_DEFAULT, 0, 1, 1);
+        creature->loot.AddItem(storeItem); // LootItem : tirage de la Forge pour la version 85
+
+        TC_LOG_INFO("server.worldserver", "Azimov WorldLoot : légendaire %u (objet %u) sur %s (entrée %u), pour %s (niveau %u).",
+            legendary.first, target.second->item, creature->GetName().c_str(), creature->GetEntry(), target.first->GetName().c_str(), uint32(target.first->getLevel()));
+        return; // au plus un légendaire par monstre
+    }
+}

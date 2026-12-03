@@ -17,6 +17,7 @@
 
 #include "Unit.h"
 #include "AzimovLootBeam.h"
+#include "AzimovWorldLoot.h"
 #include "CustomStats.h"
 #include "AbstractPursuer.h"
 #include "Archaeology.h"
@@ -10821,6 +10822,7 @@ void Unit::PlayOneShotAnimKitId(uint16 animKitId)
             if (creature->GetLootMode() > 0)
                 loot->generateMoneyLoot(creature->GetCreatureTemplate()->mingold, creature->GetCreatureTemplate()->maxgold);
 
+            AzimovWorldLoot::OnLootGenerated(creature, looter); // Azimov : légendaires en butin du monde
             AzimovLootBeam::OnLootGenerated(creature); // Azimov : rayon de butin coloré
 
             if (group)
