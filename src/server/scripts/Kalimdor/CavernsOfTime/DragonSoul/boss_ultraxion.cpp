@@ -21,9 +21,12 @@
 #include "GameObject.h"
 #include "GameObjectAI.h"
 #include "InstanceScript.h"
+#include "Log.h"
 #include "Map.h"
+#include "MiscPackets.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
+#include "ObjectMgr.h"
 #include "PhasingHandler.h"
 #include "Player.h"
 #include "ScriptedCreature.h"
@@ -219,12 +222,50 @@ static constexpr float  ASSAULTER_CIRCLE_Z      = 357.0f;
 static constexpr float  ASSAULTER_LAND_RADIUS   = 16.0f;
 static constexpr uint32 ASSAULTERS_TOTAL        = 15;
 
+// Son d'une réplique : même règle que CreatureTextMgr::SendChat (le son du BroadcastText passe en priorité)
+static uint32 GetTextSound(Creature const* creature, uint8 group)
+{
+    CreatureTextMap const& textMap = sCreatureTextMgr->GetTextMap();
+    auto itr = textMap.find(creature->GetEntry());
+    if (itr == textMap.end())
+        return 0;
+    auto groupItr = itr->second.find(group);
+    if (groupItr == itr->second.end() || groupItr->second.empty())
+        return 0;
+
+    CreatureTextEntry const& text = groupItr->second.front();
+    if (BroadcastText const* bct = sObjectMgr->GetBroadcastText(text.BroadcastTextId))
+        if (bct->SoundEntriesID)
+            return bct->SoundEntriesID;
+    return text.sound;
+}
+
 // Les répliques passent par la portée « zone » : tout le raid les entend,
 // même quand Ultraxion est encore invisible sous le temple.
 static void ZoneTalk(Creature* creature, uint8 group)
 {
-    if (creature)
-        sCreatureTextMgr->SendChat(creature, group, nullptr, CHAT_MSG_ADDON, LANG_ADDON, TEXT_RANGE_ZONE);
+    if (!creature)
+        return;
+
+    sCreatureTextMgr->SendChat(creature, group, nullptr, CHAT_MSG_ADDON, LANG_ADDON, TEXT_RANGE_ZONE);
+
+    // Aile de mort tourne à ~200 m du sommet : le son envoyé par SendChat est positionné sur lui,
+    // le client le joue trop loin pour qu'on l'entende. On renvoie la voix sans source (son 2D, audible partout).
+    if (creature->GetEntry() != NPC_DEATHWING_SUMMIT)
+        return;
+
+    uint32 sound = GetTextSound(creature, group);
+    if (!sound)
+    {
+        TC_LOG_ERROR("scripts", "Dragon Soul: la réplique %u d'Aile de mort (%u) n'a pas de son (creature_text.Sound / BroadcastTextId).", uint32(group), creature->GetEntry());
+        return;
+    }
+
+    WorldPackets::Misc::PlaySound packet(ObjectGuid::Empty, sound);
+    WorldPacket const* data = packet.Write();
+    for (auto const& ref : creature->GetMap()->GetPlayers())
+        if (Player* player = ref.GetSource())
+            player->SendDirectMessage(data);
 }
 
 static bool IsTankSpec(Player const* player)
@@ -664,9 +705,18 @@ struct npc_ds_deathwing_summit : public ScriptedAI
 
     void InitializeAI() override
     {
+        // InitializeAI est appelé pendant AddToWorld, AVANT que le paquet de création parte aux joueurs.
+        // Dans la base il a 0 PV (multiplicateur de vie nul) : s'il est envoyé ainsi, le client l'affiche
+        // comme un cadavre et ne le relève plus, même si on lui rend sa vie juste après (IsSummonedBy).
+        if (me->GetMaxHealth() <= 1)
+            me->SetMaxHealth(100000000);
+        me->SetFullHealth();
+
         me->SetReactState(REACT_PASSIVE);
         me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
         me->RemoveFlag(UNIT_DYNAMIC_FLAGS, UNIT_DYNFLAG_DEAD);
+        me->RemoveFlag(UNIT_FIELD_FLAGS_2, UNIT_FLAG2_FEIGN_DEATH);
+        me->SetUInt32Value(UNIT_NPC_EMOTESTATE, 0);
         me->SetStandState(UNIT_STAND_STATE_STAND);
         me->SetCanFly(true);
         me->SetDisableGravity(true);
@@ -966,13 +1016,28 @@ struct boss_ultraxion : public BossAI
             case RAID_DIFFICULTY_25MAN_HEROIC: cacheEntry = GO_LESSER_CACHE_25H; break;
             default: break;
         }
-        if (GameObject* cache = me->SummonGameObject(cacheEntry, LootCachePos, QuaternionData::fromEulerAnglesZYX(LootCachePos.GetOrientation(), 0.0f, 0.0f), WEEK))
+        // La cache n'est PAS invoquée par Ultraxion :
+        //  - elle hériterait de sa phase du Crépuscule (AddTwilightPhase) : invisible dès que le raid
+        //    perd Glissement crépusculaire (CleanupEncounter) ;
+        //  - GO_SUMMON_TIMED_OR_CORPSE_DESPAWN la rattache à lui : supprimée quand son corps disparaît (4 s).
+        // Thrall (phase normale) l'invoque, sans propriétaire.
+        Creature* thrall = instance ? instance->GetCreature(DATA_THRALL_SUMMIT) : nullptr;
+        WorldObject* cacheSummoner = thrall ? static_cast<WorldObject*>(thrall) : static_cast<WorldObject*>(me);
+        if (GameObject* cache = cacheSummoner->SummonGameObject(cacheEntry, LootCachePos,
+            QuaternionData::fromEulerAnglesZYX(LootCachePos.GetOrientation(), 0.0f, 0.0f), WEEK, GO_SUMMON_TIMED_DESPAWN))
         {
+            if (!thrall)
+            {
+                PhasingHandler::ResetPhaseShift(cache);
+                cache->UpdateObjectVisibility();
+            }
             // la cache doit être ouvrable par le raid (le sniff lui donne des drapeaux « verrouillé / non sélectionnable »)
             cache->RemoveFlag(GAMEOBJECT_FLAGS, GO_FLAG_LOCKED | GO_FLAG_NOT_SELECTABLE | GO_FLAG_INTERACT_COND | GO_FLAG_IN_USE);
         }
+        else
+            TC_LOG_ERROR("scripts", "Dragon Soul: impossible de faire apparaître la Cache des Aspects %u (gameobject_template manquant ?).", cacheEntry);
 
-        if (Creature* thrall = instance->GetCreature(DATA_THRALL_SUMMIT))
+        if (thrall)
             thrall->AI()->DoAction(ACTION_ULTRAXION_DEAD);
     }
 
