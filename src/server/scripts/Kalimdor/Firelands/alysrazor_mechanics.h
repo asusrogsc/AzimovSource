@@ -82,7 +82,7 @@ inline bool InArena(Point p)
 // An owned, dead meteor is a finite obstruction, NOT an infinite 2-D wall.
 // Intersect the source->target ray with a vertical cylinder (radius 5, height 8).
 // Reject obstacles behind either endpoint and flyers above the rock.
-inline bool Sheltered(Point source, Point target, Point rock, float radius = 5.0f, float height = 8.0f)
+inline bool Sheltered(Point source, Point target, Point rock, float radius = 5.0f, float height = 10.0f)
 {
     if (!Finite(source) || !Finite(target) || !Finite(rock) || radius <= 0 || height <= 0)
         return false;

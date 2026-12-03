@@ -41,7 +41,7 @@ constexpr uint32 RoleQuery = 0xA170;
 constexpr uint32 StaghelmRole = 0xA171;
 constexpr uint32 CombatRole = 0xA173;
 constexpr uint32 ProtectedFlags = UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC;
-constexpr float TriggerRadius = 20.0f;
+constexpr float TriggerRadius = 45.0f;
 constexpr float AudienceRadius = 100.0f;
 constexpr uint32 RootsLimitMs = 40000;
 
@@ -101,7 +101,7 @@ inline void SayLine(Creature* actor, uint8 group, char const* fallback, uint32 s
 {
     if (sCreatureTextMgr->TextExist(actor->GetEntry(), group))
         sCreatureTextMgr->SendChat(actor, group, nullptr, CHAT_MSG_MONSTER_YELL,
-            LANG_UNIVERSAL, TEXT_RANGE_NORMAL, sound);
+            LANG_UNIVERSAL, TEXT_RANGE_MAP, sound);
     else
     {
         TC_LOG_ERROR("scripts", "Alysrazor intro RC1: missing creature_text %u/%u; using fallback.", actor->GetEntry(), unsigned(group));

@@ -79,7 +79,7 @@ class spell_alys_combat_power : public SpellScript
         {
             auto* ai = static_cast<npc_alysrazor_combat_add*>(ring->AI());
             boss_alysrazor_combat* boss = ai->Owner();
-            if (boss && boss->running && Eligible(ring,p) && ring->GetExactDist(p) <= 4.0f
+            if (boss && boss->running && Eligible(ring,p) && ring->GetExactDist2d(p) <= 4.5f && std::abs(ring->GetPositionZ()-p->GetPositionZ()) <= 4.5f
                 && ((boss->phase == Phase::Air && p->HasAura(Wings)) || boss->phase == Phase::Tornadoes))
                 accepted = ai->ringPlayers.insert(p->GetGUID()).second;
         }

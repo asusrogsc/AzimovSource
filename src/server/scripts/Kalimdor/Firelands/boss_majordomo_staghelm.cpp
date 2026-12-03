@@ -16,6 +16,13 @@
  */
 
 #include "firelands.h"
+#include "CombatAI.h"
+#include "GameTime.h"
+#include "Log.h"
+#include "ObjectMgr.h"
+#include "SpellInfo.h"
+#include "SpellMgr.h"
+#include <algorithm>
 #include "InstanceScript.h"
 #include "Map.h"
 #include "MotionMaster.h"
@@ -115,10 +122,189 @@ enum class Forms
 
 Position const MajordomoStaghelmMovePosition = { 523.4965f, -61.987846f, 83.94701f };
 
+// Approach only. The existing melee AI and the DB cat/reactive auras are kept.
+uint32 constexpr ApproachGroup = 448;
+uint32 constexpr ApproachDruid = 53619;
+uint32 constexpr ApproachCatForm = 99574;
+uint32 constexpr KneelSpell = 99705;
+uint32 constexpr KneelSpell25 = 100101;
+uint32 constexpr KneelCycleMs = 6000; // 5 s cast + nominal 1 s pause; not a sniffed retail timer.
+char const* const KneelScriptName = "spell_firelands_kneel_to_the_flame";
+
+bool HasSupportedKneelLayout(SpellInfo const* spell)
+{
+    // Read the installed DBC, do not manufacture radius, damage or difficulty data.
+    // Refuse to auto-cast if a changed layout could bypass the posture filter.
+    return spell && (spell->Id == KneelSpell || spell->Id == KneelSpell25)
+        && spell->CalcCastTime() == 5000 && spell->Speed == 0.0f
+        && spell->HasAttribute(SPELL_ATTR1_NO_THREAT)
+        && spell->Effects[EFFECT_0].IsEffect(SPELL_EFFECT_SCHOOL_DAMAGE)
+        && spell->Effects[EFFECT_0].TargetA.GetTarget() == TARGET_DEST_CASTER
+        && spell->Effects[EFFECT_0].TargetB.GetTarget() == TARGET_UNIT_SRC_AREA_ENEMY
+        && spell->Effects[EFFECT_0].CalcRadius(nullptr, SpellTargetIndex::TargetB) > 0.0f
+        && !spell->Effects[EFFECT_1].IsEffect() && !spell->Effects[EFFECT_2].IsEffect();
+}
+
+bool HasEnabledKneelBinding(uint32 spellId)
+{
+    uint32 const scriptId = sObjectMgr->GetScriptId(KneelScriptName);
+    if (!scriptId)
+        return false;
+    auto const bounds = sObjectMgr->GetSpellScriptsBounds(spellId);
+    return std::any_of(bounds.first, bounds.second, [scriptId](auto const& row)
+    {
+        return row.second.first == scriptId && row.second.second;
+    });
+}
+
+bool IsProtectedFromKneel(Player const* player)
+{
+    // CMSG_STANDSTATECHANGE carries /sit and /kneel. A text emote alone is not
+    // a posture. In particular the core's IsSitState() does NOT include kneel.
+    return (player->IsSitState() || player->GetStandState() == UNIT_STAND_STATE_KNEEL)
+        && !player->HasUnitMovementFlag(MOVEMENTFLAG_MASK_MOVING);
+}
+
+struct npc_firelands_penitent_druid : public AggressorAI
+{
+    explicit npc_firelands_penitent_druid(Creature* creature) : AggressorAI(creature) { }
+
+    void Reset() override
+    {
+        _lastCycle = GameTime::GetGameTimeMS() / KneelCycleMs;
+        _checked = false;
+        _ready = false;
+    }
+
+    void JustEngagedWith(Unit* who) override
+    {
+        // Never finish an approach cast over the start of the melee encounter.
+        // Leave other spells, DB auras, aggro and the normal evade path alone.
+        me->InterruptNonMeleeSpells(false, KneelSpell);
+        me->InterruptNonMeleeSpells(false, KneelSpell25);
+        AggressorAI::JustEngagedWith(who);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        AggressorAI::UpdateAI(diff);
+        uint32 const cycle = GameTime::GetGameTimeMS() / KneelCycleMs;
+        // Azimov : pas d'incantation tant que Baleroc n'est pas vaincu (pont fermé, personne
+        // ne peut approcher ; évite qu'un rayon de 150 m touche la salle de Baleroc).
+        InstanceScript const* instance = me->GetInstanceScript();
+        if (!me->IsAlive() || me->IsEngaged() || me->HasUnitState(UNIT_STATE_EVADE)
+            || me->GetEntry() != ApproachDruid || me->HasAura(ApproachCatForm)
+            || !instance || instance->GetBossState(DATA_BALEROC) != DONE)
+        {
+            _lastCycle = cycle;
+            return;
+        }
+
+        if (!_checked || cycle != _lastCycle)
+        {
+            bool const wasReady = _ready;
+            uint32 const resolved = sSpellMgr->GetSpellIdForDifficulty(KneelSpell, me);
+            _ready = HasSupportedKneelLayout(sSpellMgr->GetSpellInfo(resolved))
+                && HasEnabledKneelBinding(resolved);
+            if (!_ready && (!_checked || wasReady))
+                TC_LOG_ERROR("scripts", "[CHAMBELLAN APPROCHE RC1] Druid %u spawn %u: unsupported/missing Kneel DBC or enabled spell binding (%u); approach auto-casts disabled, melee preserved.",
+                    me->GetEntry(), me->GetSpawnId(), resolved);
+            _checked = true;
+        }
+
+        // Both humanoids in 25-player mode use the same clock. No backlog of
+        // casts after a lag spike, an interruption, a grid load or an evade.
+        if (cycle == _lastCycle)
+            return;
+        _lastCycle = cycle;
+        if (_ready && !me->HasUnitState(UNIT_STATE_CASTING))
+            me->CastSpell(nullptr, KneelSpell, false);
+    }
+
+private:
+    uint32 _lastCycle = 0;
+    bool _checked = false;
+    bool _ready = false;
+};
+
+class spell_firelands_kneel_to_the_flame : public SpellScript
+{
+    bool Validate(SpellInfo const* spell) override
+    {
+        return HasSupportedKneelLayout(spell);
+    }
+
+    bool Load() override
+    {
+        Creature* caster = GetCaster()->ToCreature();
+        return caster && caster->GetMapId() == 720 && caster->GetEntry() == ApproachDruid
+            && !caster->HasAura(ApproachCatForm);
+    }
+
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        // Target selection runs at cast completion, BEFORE hostile hit code
+        // can stand the victim up. Speed=0 is validated, so no missile delay.
+        // Pets cannot kneel: this approach mechanic targets living players only.
+        targets.remove_if([](WorldObject* target)
+        {
+            Player const* player = target->ToPlayer();
+            return !player || !player->IsAlive() || player->IsGameMaster() || IsProtectedFromKneel(player);
+        });
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect.Register(&spell_firelands_kneel_to_the_flame::FilterTargets,
+            EFFECT_0, TARGET_UNIT_SRC_AREA_ENEMY);
+    }
+};
+
+bool AreApproachDruidsDefeated(Creature const* boss)
+{
+    Map const* map = boss->GetMap();
+    SpawnGroupTemplateData const* group = map->GetSpawnGroupData(ApproachGroup);
+    if (!group || group->mapId != 720)
+        return false;
+    // Disabling a group need not despawn its existing creatures. Their actual
+    // corpses still prove deaths; missing members of an inactive group do not.
+    // Never force this manually managed group active.
+    bool const groupActive = map->IsSpawnGroupActive(ApproachGroup);
+
+    uint32 count = 0;
+    uint32 const modeMask = 1u << map->GetSpawnMode();
+    for (auto const& member : sObjectMgr->GetSpawnMetadataForGroup(ApproachGroup))
+    {
+        SpawnMetadata const* metadata = member.second;
+        if (metadata->type != SPAWN_TYPE_CREATURE)
+            return false;
+        CreatureData const* data = sObjectMgr->GetCreatureData(metadata->spawnId);
+        if (!data || data->id != ApproachDruid || data->mapId != 720)
+            return false;
+        if (!(data->spawnMask & modeMask))
+            continue;
+        ++count;
+
+        // The store is a multimap: ANY live copy prevents unlock, even if a
+        // second (dead) object shares its spawn ID. Unloaded is not dead.
+        bool corpseObserved = false;
+        auto const bounds = map->GetCreatureBySpawnIdStore().equal_range(data->spawnId);
+        for (auto it = bounds.first; it != bounds.second; ++it)
+        {
+            if (it->second->IsAlive())
+                return false;
+            corpseObserved = true;
+        }
+        if (!corpseObserved && (!groupActive || map->GetCreatureRespawnTime(data->spawnId) <= GameTime::GetGameTime()))
+            return false;
+    }
+    return count == (map->Is25ManRaid() ? 6u : 3u);
+}
+
 struct boss_majordomo_staghelm : public BossAI
 {
     boss_majordomo_staghelm(Creature* creature) : BossAI(creature, DATA_MAJORDOMO_STAGHELM),
-        _firstTransformation(true), _splitPlayersTicks(0), _clusteredPlayersTicks(0), _currentForm(Forms::Druid), _appliedSeeds(0), _formSwitchCount(0), _killedDruidsOfTheFlameCount(0)
+        _firstTransformation(true), _splitPlayersTicks(0), _clusteredPlayersTicks(0), _currentForm(Forms::Druid), _appliedSeeds(0), _formSwitchCount(0)
     {
         // Grid unloading causes Majordomo to despawn when being out of cell range for too long
         // Since his respawn position differs from his initial position and we don't have a way to manipulate spawn points anymore, there is no other way (yet).
@@ -128,7 +314,11 @@ struct boss_majordomo_staghelm : public BossAI
     void InitializeAI() override
     {
         if (instance->GetBossState(DATA_MAJORDOMO_STAGHELM) == FAIL)
+        {
+            _trashIntroStarted = true;
+            _introArrived = true;
             me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+        }
         me->SetPowerType(POWER_ENERGY);
         DoCastSelf(SPELL_ZERO_ENERGY_ZERO_REGEN);
     }
@@ -175,8 +365,11 @@ struct boss_majordomo_staghelm : public BossAI
         if (motionType != POINT_MOTION_TYPE)
             return;
 
-        if (pointId == POINT_INTRO)
-            events.ScheduleEvent(EVENT_ALLOW_COMBAT, 1s);
+        if (pointId == POINT_INTRO && _trashIntroStarted && !_introArrived)
+        {
+            _introArrived = true;
+            events.RescheduleEvent(EVENT_ALLOW_COMBAT, 1s);
+        }
     }
 
     void JustSummoned(Creature* summon) override
@@ -220,13 +413,9 @@ struct boss_majordomo_staghelm : public BossAI
                 events.ScheduleEvent(EVENT_BALEROC_DIED_1, 10s);
                 break;
             case ACTION_DRUID_OF_THE_FLAME_DIED:
-                ++_killedDruidsOfTheFlameCount;
-                if (_killedDruidsOfTheFlameCount >= (Is25ManRaid() ? 6 : 3))
-                {
-                    events.SetPhase(PHASE_INTRO);
-                    Talk(SAY_INTRO);
-                    me->GetMotionMaster()->MovePoint(POINT_INTRO, MajordomoStaghelmMovePosition, true, 5.f);
-                }
+                // OnUnitDeath can run before the core has stored the respawn
+                // time. Inspect actual group members on the next AI update.
+                _trashCheckTimer = 1;
                 break;
             default:
                 break;
@@ -286,6 +475,17 @@ struct boss_majordomo_staghelm : public BossAI
 
     void UpdateAI(uint32 diff) override
     {
+        if (!_trashIntroStarted && !me->IsEngaged())
+        {
+            if (_trashCheckTimer <= diff)
+            {
+                _trashCheckTimer = 1000;
+                TryStartTrashIntro();
+            }
+            else
+                _trashCheckTimer -= diff;
+        }
+
         if (!UpdateVictim() && !events.IsInPhase(PHASE_INTRO))
             return;
 
@@ -322,8 +522,9 @@ struct boss_majordomo_staghelm : public BossAI
                     break;
                 case EVENT_BALEROC_DIED_3:
                     Talk(SAY_BALEROC_DIED_3);
-                    if (!me->IsEngaged())
-                        me->setActive(false);
+                    // Keep this TempSummon active, as its constructor intends.
+                    // Unloading it here could lose both the boss and the trash
+                    // handoff; no DB spawn exists to recreate it on grid load.
                     break;
                 default:
                     break;
@@ -337,13 +538,32 @@ struct boss_majordomo_staghelm : public BossAI
     }
 
 private:
+    void TryStartTrashIntro()
+    {
+        if (_trashIntroStarted || instance->GetBossState(DATA_BALEROC) != DONE
+            || instance->GetBossState(DATA_MAJORDOMO_STAGHELM) == DONE
+            || !AreApproachDruidsDefeated(me))
+            return;
+
+        // Also recovers a recreated boss from persisted future respawn times,
+        // without writing a new instance-save format or counting an unloaded
+        // / conditionally inactive druid as a kill. No achievement requirement.
+        _trashIntroStarted = true;
+        me->setActive(true);
+        events.SetPhase(PHASE_INTRO);
+        Talk(SAY_INTRO);
+        me->GetMotionMaster()->MovePoint(POINT_INTRO, MajordomoStaghelmMovePosition, true, 5.f);
+    }
+
     bool _firstTransformation;
     uint32 _splitPlayersTicks;
     uint32 _clusteredPlayersTicks;
     Forms _currentForm;
     uint8 _appliedSeeds;
     uint8 _formSwitchCount;
-    uint8 _killedDruidsOfTheFlameCount;
+    bool _trashIntroStarted = false;
+    bool _introArrived = false;
+    uint32 _trashCheckTimer = 1000;
 };
 
 class spell_majordomo_staghelm_form_controller : public AuraScript
@@ -635,6 +855,8 @@ void AddSC_boss_majordomo_staghelm()
     using namespace Firelands;
     using namespace Firelands::MajordomoStaghelm;
     RegisterFirelandsCreatureAI(boss_majordomo_staghelm);
+    RegisterFirelandsCreatureAI(npc_firelands_penitent_druid);
+    RegisterSpellScript(spell_firelands_kneel_to_the_flame);
     RegisterSpellScript(spell_majordomo_staghelm_form_controller);
     RegisterSpellScript(spell_majordomo_staghelm_clump_check);
     RegisterSpellScript(spell_majordomo_staghelm_leaping_flames_targeting);

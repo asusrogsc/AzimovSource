@@ -66,7 +66,7 @@ enum Events : uint32
 };
 enum Points : uint32 { ArrivalPoint = 5253100, FlightPoint, SweepStart, SweepEnd, StormPoint, TornadoPoint, LandingPoint, AddPoint };
 inline Position const Center = { M::CenterX, M::CenterY, M::GroundZ, 0.0f };
-inline Position const StormPosition = { 25.0f, -276.10f, 83.0f, M::Pi };
+inline Position const StormPosition = { 25.0f, -276.10f, 68.0f, M::Pi };
 inline std::array<Position, 7> const FlightPath = {{
     {9.6f,-310.3f,M::FlightZ,0}, {-47.6f,-352.1f,M::FlightZ,0},
     {-90.9f,-318.5f,M::FlightZ,0}, {-81.5f,-284.8f,M::FlightZ,0},
@@ -173,8 +173,21 @@ inline void Passive(Creature* actor, bool selectable = false)
     actor->SetReactState(REACT_PASSIVE);
     actor->SetFlag(UNIT_FIELD_FLAGS, Intro::ProtectedFlags | (selectable ? 0u : uint32(UNIT_FLAG_NOT_SELECTABLE)));
 }
+inline void EnsureHostileFaction(Creature* actor)
+{
+    if (!actor) return;
+    CreatureTemplate const* baseTemplate = sObjectMgr->GetCreatureTemplate(actor->GetEntry());
+    uint32 const current = actor->GetFaction();
+    if (current == 35 || current == 0)
+    {
+        uint32 const fallback = (baseTemplate && baseTemplate->faction && baseTemplate->faction != 35)
+            ? baseTemplate->faction : 14u;
+        actor->SetFaction(fallback);
+    }
+}
 inline void Attackable(Creature* actor)
 {
+    EnsureHostileFaction(actor);
     actor->RemoveFlag(UNIT_FIELD_FLAGS, Intro::ProtectedFlags | UNIT_FLAG_NOT_SELECTABLE);
 }
 inline void Uncontrollable(Creature* actor)
@@ -203,7 +216,16 @@ inline bool HookReady(WorldObject const* source, uint32 id, char const* name)
 {
     uint32 const script = sObjectMgr->GetScriptId(name);
     if (!script) return false;
-    auto range = sObjectMgr->GetSpellScriptsBounds(DifficultySpell(source,id));
+    uint32 const diffSpell = DifficultySpell(source,id);
+    auto range = sObjectMgr->GetSpellScriptsBounds(diffSpell);
+    if (range.first == range.second)
+    {
+        uint32 const baseSpell = sSpellMgr->GetSpellIdForDifficulty(diffSpell,REGULAR_DIFFICULTY);
+        if (baseSpell != diffSpell)
+            range = sObjectMgr->GetSpellScriptsBounds(baseSpell);
+        if (range.first == range.second && id != diffSpell && id != baseSpell)
+            range = sObjectMgr->GetSpellScriptsBounds(id);
+    }
     for (auto it = range.first; it != range.second; ++it)
         if (it->second.first == script && it->second.second)
             return true;
@@ -222,7 +244,7 @@ struct boss_alysrazor_combat : public BossAI
     Position moveDestination;
     uint32 poll = 500, noPlayers = M::NoPlayersGrace, retry = 0, berserk = 900000;
     uint32 powerWatch = 0, lastPower = 0, airRingWaves = 0;
-    uint8 flightIndex = 0, wormBatches = 0, airCycles = 0, normalPasses = 0;
+    uint8 flightIndex = 0, wormBatches = 0, airCycles = 0, normalPasses = 0, sweepFeathers = 0;
     bool firstAir = true, sweeping = false, cleaning = false;
     ObjectGuid restartPlayer;
     // RC1.1 diagnostic: no dependence on the server's logger routing.
@@ -394,8 +416,10 @@ struct boss_alysrazor_combat : public BossAI
         me->SetPowerType(POWER_MANA);
         me->SetMaxPower(POWER_MANA,100);
         me->SetPower(POWER_MANA,100);
+        EnsureHostileFaction(me);
         me->SetReactState(REACT_PASSIVE);
         Passive(me);
+        sweepFeathers = 0;
         SetCombatMovement(false);
         SetFlying(me,true);
         me->SetVisible(true);
@@ -470,6 +494,7 @@ struct boss_alysrazor_combat : public BossAI
             me->DespawnOrUnsummon();
             return;
         }
+        EnsureHostileFaction(me);
         controller = owner->GetGUID();
         if (Player* p = PickPlayer(me,true)) diagnosticPlayer = p->GetGUID();
         me->setActive(true);
@@ -600,9 +625,11 @@ struct boss_alysrazor_combat : public BossAI
         noPlayers = M::NoPlayersGrace;
         firstAir = true;
         sweeping = false;
+        sweepFeathers = 0;
     }
     void DropFeathers(unsigned count, bool alongBoss)
     {
+        if (alongBoss) sweepFeathers = uint8(std::min<unsigned>(255u, unsigned(sweepFeathers) + count));
         for (unsigned i = 0; i < count; ++i)
         {
             if (!running) return;
@@ -701,9 +728,9 @@ struct boss_alysrazor_combat : public BossAI
         Announce(me,248,"Alysrazor's fire |Hspell:99432|h[Burns Out]|h!");
         me->CastSpell(me,Spark,true);
         Intro::SayLine(me,242,"Fire...fire...",24436);
-        powerWatch = 10000;
+        powerWatch = 35000;
         lastPower = 0;
-        events.ScheduleEvent(EvClawshapers,7000);
+        events.ScheduleEvent(EvClawshapers,4000);
     }
     void StartIgnited()
     {
@@ -724,7 +751,7 @@ struct boss_alysrazor_combat : public BossAI
         me->SetReactState(REACT_AGGRESSIVE);
         if (Unit* victim = me->GetThreatManager().GetCurrentVictim()) AttackStart(victim);
         else if (Player* p = PickPlayer(me,true,true)) AttackStart(p);
-        powerWatch = 10000;
+        powerWatch = 15000;
         lastPower = 50;
     }
     bool IsSheltered(Unit const* target) const
@@ -770,16 +797,23 @@ struct boss_alysrazor_combat : public BossAI
             case SweepStart:
                 if (phase == Phase::Air && sweeping)
                 {
+                    sweepFeathers = 0;
                     me->CastSpell(me,Molting,true);
                     me->CastSpell(me,BlazingClaw,true);
                     Move(SweepEnd,Position{-81.54f,-284.82f,61.0f,3.12f},10.3f);
                 }
                 break;
             case SweepEnd:
+            {
+                unsigned const expected = M::FeatherCount(me->GetMap()->Is25ManRaid());
+                if (sweepFeathers < expected)
+                    DropFeathers(expected - sweepFeathers,true);
                 sweeping = false;
+                RemoveSpell(me,Molting);
                 RemoveSpell(me,BlazingClaw);
                 FlyNext();
                 break;
+            }
             case StormPoint: me->SetFacingToPoint(Center); break;
             case LandingPoint:
                 if (phase == Phase::Landing) StartBurnout();
@@ -882,9 +916,13 @@ struct boss_alysrazor_combat : public BossAI
                 else if (phase == Phase::Tornadoes)
                 {
                     float const a = frand(0.0f,2.0f*M::Pi);
-                    Position p = {M::CenterX+36.0f*std::cos(a),M::CenterY+36.0f*std::sin(a),M::GroundZ,0};
-                    p.m_positionZ = GroundHeight(p)+2.0f;
-                    Spawn(PowerRing,p,3000);
+                    for (unsigned i = 0; i < 2; ++i)
+                    {
+                        float const angle = a + float(i)*M::Pi;
+                        Position p = {M::CenterX+36.0f*std::cos(angle),M::CenterY+36.0f*std::sin(angle),M::GroundZ,0};
+                        p.m_positionZ = GroundHeight(p)+2.0f;
+                        Spawn(PowerRing,p,4500);
+                    }
                 }
                 if (phase == Phase::Air || phase == Phase::StormWarning || phase == Phase::Storm || phase == Phase::Tornadoes)
                     events.ScheduleEvent(EvRings,4000);
@@ -992,7 +1030,7 @@ struct boss_alysrazor_combat : public BossAI
             }
             else if (phase == Phase::Ignited && airCycles >= 3 && energy >= 100)
                 powerWatch = 10000; // third burnout: grounded soft enrage, no fourth air phase
-            else if (energy != lastPower) { lastPower = energy; powerWatch = 10000; }
+            else if (energy != lastPower) { lastPower = energy; powerWatch = (phase == Phase::Burnout) ? 35000 : 15000; }
             else if (M::Expired(powerWatch,diff))
             {
                 TC_LOG_ERROR("scripts","Alysrazor Combat RC1: native power aura did not advance; check DBC, refusing fabricated energy.");
@@ -1128,7 +1166,19 @@ struct npc_alysrazor_combat_add : public ScriptedAI
     void Imprint()
     {
         ReleaseImprint();
-        if (Player* p = PickPlayer(me,true,true))
+        Player* p = nullptr;
+        uint32 const diffImprinted = DifficultySpell(me,Imprinted);
+        std::vector<Player*> unimprinted;
+        for (auto const& r : me->GetMap()->GetPlayers())
+            if (Player* candidate = r.GetSource())
+                if (Eligible(me,candidate,true) && !candidate->HasAura(Imprinted) && !candidate->HasAura(diffImprinted))
+                    unimprinted.push_back(candidate);
+        if (!unimprinted.empty())
+            p = *std::min_element(unimprinted.begin(),unimprinted.end(),[this](Player* a, Player* b)
+                { return me->GetExactDist(a) < me->GetExactDist(b); });
+        else
+            p = PickPlayer(me,true,true);
+        if (p)
         {
             imprint = p->GetGUID();
             me->CastSpell(p,Imprinted,true);
@@ -1403,19 +1453,19 @@ struct npc_alysrazor_combat_add : public ScriptedAI
     {
         boss_alysrazor_combat* boss = Owner();
         if (!boss || !boss->running || reason != SPELL_FINISHED_SUCCESSFUL_CAST) return;
-        if (me->GetEntry() == Egg && spell->Id == EggExplosion && !claimed)
+        if (me->GetEntry() == Egg && (spell->Id == EggExplosion || spell->Id == DifficultySpell(me,EggExplosion)) && !claimed)
         {
             claimed = true;
             boss->Spawn(Hatchling,me->GetPosition());
             me->DespawnOrUnsummon();
         }
-        if (me->GetEntry() == Herald && spell->Id == Cataclysm && !claimed)
+        if (me->GetEntry() == Herald && (spell->Id == Cataclysm || spell->Id == DifficultySpell(me,Cataclysm)) && !claimed)
         {
             claimed = true;
             boss->Spawn(Meteor,me->GetPosition(),45000);
             me->DespawnOrUnsummon();
         }
-        if (me->GetEntry() == Initiate && spell->Id == BrushfireCast)
+        if (me->GetEntry() == Initiate && (spell->Id == BrushfireCast || spell->Id == DifficultySpell(me,BrushfireCast)))
             if (Creature* fire = boss->Spawn(Brushfire,me->GetPosition(),60000))
                 fire->AI()->SetGUID(castTarget,RetryTarget);
     }

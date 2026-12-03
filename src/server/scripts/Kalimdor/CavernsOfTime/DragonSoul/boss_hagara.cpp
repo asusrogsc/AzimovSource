@@ -31,10 +31,58 @@
 #include "SpellAuraEffects.h"
 #include "SpellInfo.h"
 #include "SpellScript.h"
+#include "ObjectMgr.h"
+#include "SpellMgr.h"
 #include "TemporarySummon.h"
 #include "dragon_soul.h"
 
 using namespace DragonSoul;
+
+namespace
+{
+inline void EnsureHostileFaction(Creature* creature)
+{
+    if (!creature)
+        return;
+    uint32 const current = creature->GetFaction();
+    if (current == 35 || current == 0)
+    {
+        CreatureTemplate const* baseTemplate = sObjectMgr->GetCreatureTemplate(creature->GetEntry());
+        uint32 const fallback = (baseTemplate && baseTemplate->faction && baseTemplate->faction != 35)
+            ? baseTemplate->faction : 14u;
+        creature->SetFaction(fallback);
+    }
+}
+
+inline void RemoveAuraAnyDifficulty(Unit* unit, uint32 baseSpellId)
+{
+    if (!unit)
+        return;
+    unit->RemoveAurasDueToSpell(baseSpellId);
+    uint32 const diffId = sSpellMgr->GetSpellIdForDifficulty(baseSpellId, unit);
+    if (diffId != baseSpellId)
+        unit->RemoveAurasDueToSpell(diffId);
+}
+
+inline void RemoveAuraByCasterAnyDifficulty(Unit* unit, uint32 baseSpellId, ObjectGuid const& casterGuid)
+{
+    if (!unit)
+        return;
+    unit->RemoveAurasDueToSpell(baseSpellId, casterGuid);
+    uint32 const diffId = sSpellMgr->GetSpellIdForDifficulty(baseSpellId, unit);
+    if (diffId != baseSpellId)
+        unit->RemoveAurasDueToSpell(diffId, casterGuid);
+}
+
+inline void RemovePlayerAuraAnyDifficulty(InstanceScript* instance, uint32 baseSpellId)
+{
+    if (!instance)
+        return;
+    for (auto const& ref : instance->instance->GetPlayers())
+        if (Player* player = ref.GetSource())
+            RemoveAuraAnyDifficulty(player, baseSpellId);
+}
+}
 
 enum ScriptedTexts
 {
@@ -173,6 +221,8 @@ enum Events
     EVENT_BERSERK,
     EVENT_WATERY_ENTRENCHMENT,
     EVENT_END_SPECIAL_PHASE,
+    EVENT_FOCUSED_ASSAULT_END,
+    EVENT_FEEDBACK_END,
 
 
     // Stormborn Myrmidon
@@ -418,6 +468,10 @@ class boss_hagara_the_stormbinder: public CreatureScript
                 _Reset();
 
                 DespawnCreatures(NPC_ICE_WAVE);
+                DespawnCreatures(NPC_ICY_TOMB);
+                DespawnCreatures(NPC_COLLAPSING_ICICLE);
+                EnsureHostileFaction(me);
+                me->ApplySpellImmune(0, IMMUNITY_MECHANIC, MECHANIC_STUN, true);
 
                 bEvent = false;
                 phase = 0;
@@ -430,6 +484,9 @@ class boss_hagara_the_stormbinder: public CreatureScript
                     bEventDone = false;
                     me->SetVisible(false);
                     me->SetReactState(REACT_PASSIVE);
+                    me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_NOT_SELECTABLE);
+                    if (GameObject* oldIris = me->FindNearestGameObject(GO_THE_FOCUSING_IRIS, 100.0f))
+                        oldIris->Delete();
                     me->SummonGameObject(GO_THE_FOCUSING_IRIS, centerPos.GetPositionX(), centerPos.GetPositionY(), centerPos.GetPositionZ(), 0.0f, QuaternionData(0.0f, 0.0f, 0.0f, 1.0f), WEEK);
                 }
                 else
@@ -437,10 +494,15 @@ class boss_hagara_the_stormbinder: public CreatureScript
                     bEventDone = true;
                     me->SetVisible(true);
                     me->SetReactState(REACT_DEFENSIVE);
-                    me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+                    me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_NOT_SELECTABLE);
                 }
 
-                instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_WATERY_ENTRENCHMENT);
+                RemovePlayerAuraAnyDifficulty(instance, SPELL_WATERY_ENTRENCHMENT);
+                RemovePlayerAuraAnyDifficulty(instance, SPELL_ICY_TOMB);
+                RemovePlayerAuraAnyDifficulty(instance, SPELL_FROSTFLAKE);
+                RemovePlayerAuraAnyDifficulty(instance, SPELL_FROSTFLAKE_SNARE);
+                RemovePlayerAuraAnyDifficulty(instance, SPELL_LIGHTNING_CONDUIT_DUMMY_1);
+                RemovePlayerAuraAnyDifficulty(instance, SPELL_LIGHTNING_CONDUIT_DUMMY_2);
             }
 
             void JustEngagedWith(Unit* who) override
@@ -515,9 +577,15 @@ class boss_hagara_the_stormbinder: public CreatureScript
                     else
                     {
                     }
-                    instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_WATERY_ENTRENCHMENT);
-                    instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_ICY_TOMB);
-                    instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_FROSTFLAKE);
+                    DespawnCreatures(NPC_ICE_WAVE);
+                    DespawnCreatures(NPC_ICY_TOMB);
+                    DespawnCreatures(NPC_COLLAPSING_ICICLE);
+                    RemovePlayerAuraAnyDifficulty(instance, SPELL_WATERY_ENTRENCHMENT);
+                    RemovePlayerAuraAnyDifficulty(instance, SPELL_ICY_TOMB);
+                    RemovePlayerAuraAnyDifficulty(instance, SPELL_FROSTFLAKE);
+                    RemovePlayerAuraAnyDifficulty(instance, SPELL_FROSTFLAKE_SNARE);
+                    RemovePlayerAuraAnyDifficulty(instance, SPELL_LIGHTNING_CONDUIT_DUMMY_1);
+                    RemovePlayerAuraAnyDifficulty(instance, SPELL_LIGHTNING_CONDUIT_DUMMY_2);
                 }
             }
 
@@ -581,6 +649,7 @@ class boss_hagara_the_stormbinder: public CreatureScript
                             summons.DespawnEntry(NPC_HAGARA_TRASH_TWILIGHT_PORTAL);
                             events.ScheduleEvent(EVENT_SUMMON_ADDS_8, 3000);
                         }
+                        break;
                     default:
                         break;
                 }
@@ -651,8 +720,8 @@ class boss_hagara_the_stormbinder: public CreatureScript
                             me->SummonCreature(NPC_TWILIGHT_FROST_EVOKER, portalPos[0].GetPositionX(), portalPos[0].GetPositionY() + 4.0f, portalPos[0].GetPositionZ() + 1.0f, portalPos[0].GetOrientation(), TEMPSUMMON_CORPSE_TIMED_DESPAWN, 3000);
                             me->SummonCreature(NPC_STORMBORN_MYRMIDON, portalPos[0].GetPositionX(), portalPos[0].GetPositionY() + 2.0f, portalPos[0].GetPositionZ() + 1.0f, portalPos[0].GetOrientation(), TEMPSUMMON_CORPSE_TIMED_DESPAWN, 3000);
 
-                            me->SummonCreature(NPC_HAGARA_TRASH_TWILIGHT_PORTAL, portalPos[2], TEMPSUMMON_CORPSE_TIMED_DESPAWN, 3000);
-                            me->SummonCreature(NPC_STORMBINDER_ADEPT, portalPos[2]);
+                            me->SummonCreature(NPC_HAGARA_TRASH_TWILIGHT_PORTAL, portalPos[2]);
+                            me->SummonCreature(NPC_STORMBINDER_ADEPT, portalPos[2], TEMPSUMMON_CORPSE_TIMED_DESPAWN, 3000);
                             me->SummonCreature(NPC_TWILIGHT_FROST_EVOKER, portalPos[2].GetPositionX(), portalPos[2].GetPositionY() - 4.0f, portalPos[2].GetPositionZ() + 1.0f, portalPos[2].GetOrientation(), TEMPSUMMON_CORPSE_TIMED_DESPAWN, 3000);
                             me->SummonCreature(NPC_STORMBORN_MYRMIDON, portalPos[2].GetPositionX(), portalPos[2].GetPositionY() - 2.0f, portalPos[2].GetPositionZ() + 1.0f, portalPos[2].GetOrientation(), TEMPSUMMON_CORPSE_TIMED_DESPAWN, 3000);
                             break;
@@ -675,8 +744,9 @@ class boss_hagara_the_stormbinder: public CreatureScript
                             bEventDone = true;
                             instance->SetData(DATA_HAGARA_INTRO_EVENT, DONE);
                             events.CancelEvent(EVENT_CHECK_PLAYERS);
+                            EnsureHostileFaction(me);
                             me->SetVisible(true);
-                            me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+                            me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_NOT_SELECTABLE);
                             me->SetReactState(REACT_AGGRESSIVE);
                             if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 150.0f, true))
                                 AttackStart(target);
@@ -698,29 +768,41 @@ class boss_hagara_the_stormbinder: public CreatureScript
                             me->StopMoving();
                             me->SetReactState(REACT_PASSIVE);
                             DoCastVictim(SPELL_FOCUSED_ASSAULT);
-                            me->SetReactState(REACT_AGGRESSIVE);
+                            events.ScheduleEvent(EVENT_FOCUSED_ASSAULT_END, 5000);
                             events.ScheduleEvent(EVENT_FOCUSED_ASSAULT, 15000);
+                            break;
+                        case EVENT_FOCUSED_ASSAULT_END:
+                            if (!specialPhase)
+                                me->SetReactState(REACT_AGGRESSIVE);
+                            break;
+                        case EVENT_FEEDBACK_END:
+                            me->ApplySpellImmune(0, IMMUNITY_MECHANIC, MECHANIC_STUN, true);
                             break;
                         case EVENT_ICY_TOMB:
                             Talk(SAY_ICY_TOMB);
                             { CastSpellExtraArgs args; args.AddSpellMod(SPELLVALUE_MAX_TARGETS, RAID_MODE(2, 5, 2, 6)); me->CastSpell(me, SPELL_ICY_TOMB_AOE, args); }
+                            events.ScheduleEvent(EVENT_ICY_TOMB, 24000);
                             break;
                         case EVENT_ICE_LANCE:
                         {
                             UnitList targets;
                             SelectTargetList(targets, 3, SELECT_TARGET_MINDISTANCE, 0, 0.0f, true);
                             if (targets.empty())
+                            {
+                                events.ScheduleEvent(EVENT_ICE_LANCE, 30000);
                                 break;
+                            }
 
                             Talk(SAY_ICE_LANCE);
 
                             uint8 i = 0;
-                            for (UnitList::const_iterator itr = targets.begin(); itr != targets.end(); ++itr)
+                            for (UnitList::const_iterator itr = targets.begin(); itr != targets.end() && i < 3; ++itr)
                             {
                                 if (Creature* pLance = me->SummonCreature(NPC_ICE_LANCE, icelancePos[i], TEMPSUMMON_TIMED_DESPAWN, 15000))
                                     pLance->AI()->SetGUID((*itr)->GetGUID(), DATA_ICE_LANCE_GUID);
                                 i++;
                             }
+                            events.ScheduleEvent(EVENT_ICE_LANCE, 30000);
                             break;
                         }
                         case EVENT_FROZEN_TEMPEST_1:
@@ -728,6 +810,9 @@ class boss_hagara_the_stormbinder: public CreatureScript
                             events.CancelEvent(EVENT_ICY_TOMB);
                             events.CancelEvent(EVENT_ICE_LANCE);
                             events.CancelEvent(EVENT_FOCUSED_ASSAULT);
+                            events.CancelEvent(EVENT_FOCUSED_ASSAULT_END);
+                            events.CancelEvent(EVENT_FEEDBACK_END);
+                            me->ApplySpellImmune(0, IMMUNITY_MECHANIC, MECHANIC_STUN, true);
                             me->SetReactState(REACT_PASSIVE);
                             me->AttackStop();
                             me->NearTeleportTo(centerPos.GetPositionX(), centerPos.GetPositionY(), centerPos.GetPositionZ(), centerPos.GetOrientation());
@@ -756,13 +841,13 @@ class boss_hagara_the_stormbinder: public CreatureScript
                                 for (Map::PlayerList::const_iterator itr = plrList.begin(); itr != plrList.end(); ++itr)
                                     if (Player* pPlayer = itr->GetSource())
                                     {
-                                        if (me->GetDistance(pPlayer) <= 23)
+                                        if (pPlayer->IsAlive() && !pPlayer->IsGameMaster() && me->GetExactDist2d(pPlayer) <= 23.0f)
                                         {
                                             if (!pPlayer->HasAura(SPELL_WATERY_ENTRENCHMENT))
                                                 pPlayer->CastSpell(pPlayer, SPELL_WATERY_ENTRENCHMENT, true);
                                         }
                                         else
-                                            pPlayer->RemoveAurasDueToSpell(SPELL_WATERY_ENTRENCHMENT);
+                                            RemoveAuraAnyDifficulty(pPlayer, SPELL_WATERY_ENTRENCHMENT);
                                     }
                             }
                             events.ScheduleEvent(EVENT_WATERY_ENTRENCHMENT, 1000);
@@ -818,14 +903,26 @@ class boss_hagara_the_stormbinder: public CreatureScript
                             break;
                         }
                         case EVENT_FROSTFLAKE:
-                            DoCastAOE(SPELL_FROSTFLAKE, true);
+                        {
+                            uint32 const diffFrostflake = sSpellMgr->GetSpellIdForDifficulty(SPELL_FROSTFLAKE, me);
+                            UnitList targets;
+                            SelectTargetList(targets, RAID_MODE(1, 2, 1, 2), SELECT_TARGET_RANDOM, 0, [diffFrostflake](Unit const* u)
+                            {
+                                return u && u->IsPlayer() && u->IsAlive() && !u->HasAura(SPELL_FROSTFLAKE) && !u->HasAura(diffFrostflake);
+                            });
+                            for (Unit* target : targets)
+                                DoCast(target, SPELL_FROSTFLAKE, true);
                             events.ScheduleEvent(EVENT_FROSTFLAKE, urand(9000, 12000));
                             break;
+                        }
                         case EVENT_ELECTRICAL_STORM_1:
                             events.CancelEvent(EVENT_SHATTERED_ICE);
                             events.CancelEvent(EVENT_ICY_TOMB);
                             events.CancelEvent(EVENT_ICE_LANCE);
                             events.CancelEvent(EVENT_FOCUSED_ASSAULT);
+                            events.CancelEvent(EVENT_FOCUSED_ASSAULT_END);
+                            events.CancelEvent(EVENT_FEEDBACK_END);
+                            me->ApplySpellImmune(0, IMMUNITY_MECHANIC, MECHANIC_STUN, true);
                             me->SetReactState(REACT_PASSIVE);
                             me->AttackStop();
                             me->NearTeleportTo(centerPos.GetPositionX(), centerPos.GetPositionY(), centerPos.GetPositionZ(), centerPos.GetOrientation());
@@ -893,19 +990,31 @@ class boss_hagara_the_stormbinder: public CreatureScript
                 events.CancelEvent(EVENT_FROSTFLAKE);
                 events.CancelEvent(EVENT_END_SPECIAL_PHASE);
 
-                me->RemoveAura(SPELL_WATER_SHIELD);
-                me->RemoveAura(SPELL_FROZEN_TEMPEST);
-                instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_WATERY_ENTRENCHMENT);
+                me->InterruptNonMeleeSpells(true);
+                RemoveAuraAnyDifficulty(me, SPELL_WATER_SHIELD);
+                RemoveAuraAnyDifficulty(me, SPELL_FROZEN_TEMPEST);
+                RemovePlayerAuraAnyDifficulty(instance, SPELL_WATERY_ENTRENCHMENT);
+                RemovePlayerAuraAnyDifficulty(instance, SPELL_FROSTFLAKE);
+                RemovePlayerAuraAnyDifficulty(instance, SPELL_FROSTFLAKE_SNARE);
+                RemovePlayerAuraAnyDifficulty(instance, SPELL_LIGHTNING_CONDUIT_DUMMY_1);
+                RemovePlayerAuraAnyDifficulty(instance, SPELL_LIGHTNING_CONDUIT_DUMMY_2);
 
                 DespawnCreatures(NPC_ICE_WAVE);
+                DespawnCreatures(NPC_COLLAPSING_ICICLE);
+                DespawnCreatures(NPC_ICY_TOMB);
                 summons.DespawnEntry(NPC_CRYSTAL_CONDUCTOR);
                 summons.DespawnEntry(NPC_BOUND_LIGHTNING_ELEMENTAL);
                 summons.DespawnEntry(NPC_FROZEN_BINDING_CRYSTAL);
 
                 me->SetReactState(REACT_AGGRESSIVE);
-                AttackStart(me->GetVictim());
+                if (Unit* victim = me->GetVictim())
+                    AttackStart(victim);
+                else if (Unit* target = SelectTarget(SELECT_TARGET_MAXTHREAT, 0, 150.0f, true))
+                    AttackStart(target);
 
+                me->ApplySpellImmune(0, IMMUNITY_MECHANIC, MECHANIC_STUN, false);
                 DoCast(me, SPELL_FEEDBACK, true);
+                events.ScheduleEvent(EVENT_FEEDBACK_END, 15000);
 
                 events.ScheduleEvent(EVENT_ICE_LANCE, 12000);
                 events.ScheduleEvent(EVENT_ICY_TOMB, 20000);
@@ -915,13 +1024,13 @@ class boss_hagara_the_stormbinder: public CreatureScript
                 if (phase == 10)
                 {
                     events.ScheduleEvent(EVENT_FROZEN_TEMPEST_1, 62000);
-                    me->RemoveAura(SPELL_HAGARA_LIGHTNING_AXES);
+                    RemoveAuraAnyDifficulty(me, SPELL_HAGARA_LIGHTNING_AXES);
                     DoCast(me, SPELL_HAGARA_FROST_AXES, true);
                 }
                 else if (phase == 11)
                 {
                     events.ScheduleEvent(EVENT_ELECTRICAL_STORM_1, 62000);
-                    me->RemoveAura(SPELL_HAGARA_FROST_AXES);
+                    RemoveAuraAnyDifficulty(me, SPELL_HAGARA_FROST_AXES);
                     DoCast(me, SPELL_HAGARA_LIGHTNING_AXES, true);
                 }
                 phase = 0;
@@ -981,6 +1090,8 @@ class npc_hagara_the_stormbinder_stormborn_myrmidon : public CreatureScript
 
             void IsSummonedBy(Unit* /*summoner*/) override
             {
+                EnsureHostileFaction(me);
+                me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_NOT_SELECTABLE);
                 me->SetReactState(REACT_AGGRESSIVE);
                 DoZoneInCombat(me);
                 if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 150.0f, true))
@@ -1075,6 +1186,8 @@ class npc_hagara_the_stormbinder_stormbinder_adept : public CreatureScript
 
             void IsSummonedBy(Unit* /*summoner*/) override
             {
+                EnsureHostileFaction(me);
+                me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_NOT_SELECTABLE);
                 me->SetReactState(REACT_AGGRESSIVE);
                 DoZoneInCombat(me);
                 if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 150.0f, true))
@@ -1211,6 +1324,8 @@ class npc_hagara_the_stormbinder_twilight_frost_evoker : public CreatureScript
 
             void IsSummonedBy(Unit* /*summoner*/) override
             {
+                EnsureHostileFaction(me);
+                me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_NOT_SELECTABLE);
                 me->SetReactState(REACT_AGGRESSIVE);
                 DoZoneInCombat(me);
                 if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 150.0f, true))
@@ -1323,6 +1438,8 @@ class npc_hagara_the_stormbinder_lieutenant_shara : public CreatureScript
 
             void IsSummonedBy(Unit* /*summoner*/) override
             {
+                EnsureHostileFaction(me);
+                me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_NOT_SELECTABLE);
                 me->SetReactState(REACT_AGGRESSIVE);
                 DoZoneInCombat(me);
                 if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 150.0f, true))
@@ -1408,6 +1525,8 @@ class npc_hagara_the_stormbinder_icy_tomb : public CreatureScript
 
             void Reset() override
             {
+                EnsureHostileFaction(me);
+                me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_NOT_SELECTABLE);
                 me->SetReactState(REACT_PASSIVE);
             }
 
@@ -1425,7 +1544,7 @@ class npc_hagara_the_stormbinder_icy_tomb : public CreatureScript
                 if (Player* player = ObjectAccessor::GetPlayer(*me, trappedPlayer))
                 {
                     trappedPlayer = ObjectGuid::Empty;
-                    player->RemoveAura(SPELL_ICY_TOMB);
+                    RemoveAuraAnyDifficulty(player, SPELL_ICY_TOMB);
                 }
                 me->DespawnOrUnsummon(800);
             }
@@ -1438,7 +1557,8 @@ class npc_hagara_the_stormbinder_icy_tomb : public CreatureScript
                 if (existenceCheckTimer <= diff)
                 {
                     Player* player = ObjectAccessor::GetPlayer(*me, trappedPlayer);
-                    if (!player || player->isDead() || !player->HasAura(SPELL_ICY_TOMB))
+                    uint32 const diffTomb = player ? sSpellMgr->GetSpellIdForDifficulty(SPELL_ICY_TOMB, player) : SPELL_ICY_TOMB;
+                    if (!player || player->isDead() || (!player->HasAura(SPELL_ICY_TOMB) && !player->HasAura(diffTomb)))
                     {
                         JustDied(me);
                         me->DespawnOrUnsummon();
@@ -1533,6 +1653,7 @@ class npc_hagara_the_stormbinder_collapsing_icicle : public CreatureScript
                     case EVENT_ICICLE:
                         DoCast(me, SPELL_ICICLE_AURA);
                         DoCast(me, SPELL_ICICLE_FALL);
+                        me->DespawnOrUnsummon(3000);
                         break;
                     default:
                         break;
@@ -1579,7 +1700,8 @@ class npc_hagara_the_stormbinder_ice_wave : public CreatureScript
                     }
                     else if (data == POINT_ICE_WAVE_MOVE)
                     {
-                        if (bMain)
+                        Creature* hagara = pInstance ? pInstance->GetCreature(DATA_HAGARA_THE_STORMBINDER) : nullptr;
+                        if (bMain && hagara && hagara->AI() && hagara->AI()->GetData(DATA_PHASE) == 11)
                         {
                             UpdateNextPoint();
                             for (uint8 i = 0; i < 4; ++i)
@@ -1681,6 +1803,8 @@ class npc_hagara_the_stormbinder_frozen_binding_crystal : public CreatureScript
                 me->ApplySpellImmune(0, IMMUNITY_MECHANIC, MECHANIC_CHARM, true);
                 me->ApplySpellImmune(0, IMMUNITY_MECHANIC, MECHANIC_DISORIENTED, true);
                 me->ApplySpellImmune(0, IMMUNITY_STATE, SPELL_AURA_MOD_CONFUSE, true);
+                EnsureHostileFaction(me);
+                me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_NOT_SELECTABLE);
                 me->SetReactState(REACT_PASSIVE);
                 pInstance = me->GetInstanceScript();
             }
@@ -1692,7 +1816,7 @@ class npc_hagara_the_stormbinder_frozen_binding_crystal : public CreatureScript
                 if (pInstance)
                     if (Creature* pHagara = pInstance->GetCreature(DATA_HAGARA_THE_STORMBINDER))
                     {
-                        pHagara->RemoveAura(SPELL_CRYSTALLINE_TETHER_1, me->GetGUID());
+                        RemoveAuraByCasterAnyDifficulty(pHagara, SPELL_CRYSTALLINE_TETHER_1, me->GetGUID());
                         pHagara->AI()->DoAction(ACTION_CRYSTAL_DIED);
                     }
 
@@ -1738,7 +1862,11 @@ class npc_hagara_the_stormbinder_crystal_conductor : public CreatureScript
 
             void SpellHit(WorldObject* /*who*/, SpellInfo const* spellInfo) override
             {
-                if ((spellInfo->Id == SPELL_OVERLOAD_2 || spellInfo->Id == SPELL_LIGHTNING_CONDUIT_DUMMY_1) && !bOverloaded)
+                uint32 const diffOverload = sSpellMgr->GetSpellIdForDifficulty(SPELL_OVERLOAD_2, me);
+                uint32 const diffConduit = sSpellMgr->GetSpellIdForDifficulty(SPELL_LIGHTNING_CONDUIT_DUMMY_1, me);
+                bool const validHit = spellInfo->Id == SPELL_OVERLOAD_2 || spellInfo->Id == diffOverload
+                    || spellInfo->Id == SPELL_LIGHTNING_CONDUIT_DUMMY_1 || spellInfo->Id == diffConduit;
+                if (validHit && !bOverloaded)
                 {
                     bOverloaded = true;
 
@@ -1749,7 +1877,7 @@ class npc_hagara_the_stormbinder_crystal_conductor : public CreatureScript
                     if (pInstance)
                         if (Creature* pHagara = pInstance->GetCreature(DATA_HAGARA_THE_STORMBINDER))
                         {
-                            pHagara->RemoveAura(SPELL_CRYSTALLINE_TETHER_2, me->GetGUID());
+                            RemoveAuraByCasterAnyDifficulty(pHagara, SPELL_CRYSTALLINE_TETHER_2, me->GetGUID());
                             pHagara->AI()->DoAction(ACTION_CRYSTAL_DIED);
                         }
                 }
@@ -1817,6 +1945,8 @@ class npc_hagara_the_stormbinder_bound_lightning_elemental : public CreatureScri
 
             void IsSummonedBy(Unit* /*owner*/) override
             {
+                EnsureHostileFaction(me);
+                me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_NOT_SELECTABLE);
                 events.ScheduleEvent(EVENT_CHECK_PLAYERS, 2000);
             }
 
@@ -1838,7 +1968,11 @@ class npc_hagara_the_stormbinder_bound_lightning_elemental : public CreatureScri
                 {
                     case EVENT_CHECK_PLAYERS:
                         me->SetReactState(REACT_AGGRESSIVE);
-                        AttackStart(me->GetVictim());
+                        DoZoneInCombat(me);
+                        if (Unit* target = me->GetVictim())
+                            AttackStart(target);
+                        else if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 150.0f, true))
+                            AttackStart(target);
                         break;
                     default:
                         break;
@@ -1881,6 +2015,8 @@ public:
 
         void IsSummonedBy(Unit* /*owner*/) override
         {
+            EnsureHostileFaction(me);
+            me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_NOT_SELECTABLE);
             me->SetReactState(REACT_AGGRESSIVE);
             DoZoneInCombat(me);
             if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 150.0f, true))
@@ -2015,15 +2151,10 @@ class spell_hagara_the_stormbinder_ice_lance_target : public SpellScript
                 if (!GetCaster())
                     return;
 
-                if (targets.size() <= 1)
-                    return;
-
                 ObjectGuid guid;
 
                 if (Creature* pLance = GetCaster()->ToCreature())
-                {
                     guid = pLance->AI()->GetGUID(DATA_ICE_LANCE_GUID);
-                }
 
                 if (!guid)
                 {
@@ -2032,16 +2163,21 @@ class spell_hagara_the_stormbinder_ice_lance_target : public SpellScript
                 }
 
                 Player* pPlayer = ObjectAccessor::FindPlayer(guid);
-                if (!pPlayer)
+                if (!pPlayer || !pPlayer->IsAlive())
                 {
                     targets.clear();
                     return;
                 }
-                WorldObject* objTarget = NULL;
-                for (std::list<WorldObject*>::const_iterator itr = targets.begin(); itr != targets.end(); ++itr)
-                    if ((*itr)->IsInBetween(GetCaster(), pPlayer, 4.0f))
-                        if (!objTarget || (GetCaster()->GetDistance(objTarget) > GetCaster()->GetDistance((*itr))))
-                            objTarget = (*itr);
+                WorldObject* objTarget = nullptr;
+                for (WorldObject* obj : targets)
+                {
+                    Unit* unit = obj ? obj->ToUnit() : nullptr;
+                    if (!unit || !unit->IsAlive())
+                        continue;
+                    if (unit->IsInBetween(GetCaster(), pPlayer, 4.0f))
+                        if (!objTarget || GetCaster()->GetDistance(objTarget) > GetCaster()->GetDistance(unit))
+                            objTarget = unit;
+                }
 
                 if (!objTarget)
                     objTarget = pPlayer;
@@ -2096,12 +2232,13 @@ class spell_hagara_the_stormbinder_frostflake : public AuraScript
 
             void HandleRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
             {
-                if (Unit* owner = GetUnitOwner())
-                {
-                    auto removeMode = GetTargetApplication()->GetRemoveMode();
-                    if (removeMode.HasFlag(AuraRemoveFlags::Expired) || removeMode.HasFlag(AuraRemoveFlags::ByDeath) || removeMode.HasFlag(AuraRemoveFlags::ByEnemySpell))
-                        GetCaster()->CastSpell(owner, SPELL_FROSTFLAKE_SNARE, true);
-                }
+                Unit* owner = GetUnitOwner();
+                Unit* caster = GetCaster();
+                if (!owner || !caster)
+                    return;
+                auto removeMode = GetTargetApplication()->GetRemoveMode();
+                if (removeMode.HasFlag(AuraRemoveFlags::Expired) || removeMode.HasFlag(AuraRemoveFlags::ByDeath) || removeMode.HasFlag(AuraRemoveFlags::ByEnemySpell))
+                    caster->CastSpell(owner, SPELL_FROSTFLAKE_SNARE, true);
             }
 
             void Register() override
@@ -2128,13 +2265,16 @@ class spell_hagara_the_stormbinder_lightning_conduit : public AuraScript
         target->GetPlayerListInGrid(players, 10.0f);
         for (Player* player : players)
         {
-            if (player == target || !player->IsAlive() || player->HasAura(SPELL_LIGHTNING_CONDUIT_DUMMY_1))
+            uint32 const diffDummy = sSpellMgr->GetSpellIdForDifficulty(SPELL_LIGHTNING_CONDUIT_DUMMY_1, player);
+            if (player == target || !player->IsAlive() || player->HasAura(SPELL_LIGHTNING_CONDUIT_DUMMY_1) || player->HasAura(diffDummy))
                 continue;
             target->CastSpell(player, SPELL_LIGHTNING_CONDUIT_DUMMY_1, true);
             target->CastSpell(player, SPELL_LIGHTNING_CONDUIT_DMG, true);
         }
 
-        if (Creature* crystal = target->FindNearestCreature(NPC_CRYSTAL_CONDUCTOR, 10.0f))
+        std::list<Creature*> crystals;
+        target->GetCreatureListWithEntryInGrid(crystals, NPC_CRYSTAL_CONDUCTOR, 10.0f);
+        for (Creature* crystal : crystals)
         {
             target->CastSpell(crystal, SPELL_LIGHTNING_CONDUIT_DUMMY_1, true);
             crystal->CastSpell(target, SPELL_LIGHTNING_CONDUIT_DMG, true);
