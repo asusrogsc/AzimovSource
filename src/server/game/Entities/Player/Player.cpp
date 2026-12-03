@@ -20378,7 +20378,7 @@ void Player::ResetInstances(uint8 method, bool isRaid)
         if (method == INSTANCE_RESET_ALL)
         {
             // the "reset all instances" method can only reset normal maps
-            if (entry->MapType == MAP_RAID || diff == DUNGEON_DIFFICULTY_HEROIC)
+            if (entry->MapType == MAP_RAID || diff >= DUNGEON_DIFFICULTY_HEROIC) // Azimov : Prestige/Tourment verrouillés comme l'héroïque
             {
                 ++itr;
                 continue;

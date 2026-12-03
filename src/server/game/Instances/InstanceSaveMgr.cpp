@@ -221,7 +221,7 @@ time_t InstanceSave::GetResetTimeForDB()
 {
     // only save the reset time for normal instances
     MapEntry const* entry = sMapStore.LookupEntry(GetMapId());
-    if (!entry || entry->MapType == MAP_RAID || GetDifficulty() == DUNGEON_DIFFICULTY_HEROIC)
+    if (!entry || entry->MapType == MAP_RAID || GetDifficulty() >= DUNGEON_DIFFICULTY_HEROIC) // Azimov
         return 0;
     else
         return GetResetTime();

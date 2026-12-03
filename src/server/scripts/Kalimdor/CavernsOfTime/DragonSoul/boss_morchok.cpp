@@ -785,7 +785,7 @@ class spell_morchok_black_blood_of_the_earth : public AuraScript
             bool blocked = false;
             for (GameObject* pillar : pillars)
             {
-                if (pillar->IsInBetween(caster, pos, 3.0f))
+                if (pillar->IsInBetween(caster->GetPosition(), pos, 3.0f))
                 {
                     blocked = true;
                     break;
