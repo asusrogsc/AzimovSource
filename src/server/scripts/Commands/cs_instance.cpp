@@ -57,6 +57,8 @@ public:
         static std::vector<ChatCommand> commandTable =
         {
             { "instance", rbac::RBAC_PERM_COMMAND_INSTANCE,  true, nullptr, "", instanceCommandTable },
+            // Azimov : .difficulte normal|heroique|prestige|tourment (permission de .server motd = tous les joueurs)
+            { "difficulte", rbac::RBAC_PERM_COMMAND_SERVER_MOTD, false, &HandleAzimovDifficulteCommand, "" },
         };
 
         return commandTable;
@@ -323,6 +325,60 @@ public:
 
         uint32 state = map->GetInstanceScript()->GetBossState(encounterId);
         handler->PSendSysMessage(LANG_COMMAND_INST_GET_BOSS_STATE, encounterId, state, InstanceScript::GetBossStateName(state));
+        return true;
+    }
+    // Azimov : le menu du client 4.3.4 n'envoie pas les difficultés de donjon 2 (Prestige) et 3 (Tourment) ;
+    // l'addon AzimovPrestige appelle cette commande. Mêmes règles que MSG_SET_DUNGEON_DIFFICULTY.
+    static bool HandleAzimovDifficulteCommand(ChatHandler* handler, char const* args)
+    {
+        Player* player = handler->GetSession() ? handler->GetSession()->GetPlayer() : nullptr;
+        if (!player)
+            return false;
+
+        std::string mode = args ? args : "";
+        Difficulty diff;
+        if (mode == "normal")        diff = DUNGEON_DIFFICULTY_NORMAL;
+        else if (mode == "heroique") diff = DUNGEON_DIFFICULTY_HEROIC;
+        else if (mode == "prestige") diff = DUNGEON_DIFFICULTY_PRESTIGE;
+        else if (mode == "tourment") diff = DUNGEON_DIFFICULTY_TORMENT;
+        else
+        {
+            handler->PSendSysMessage("Utilisation : .difficulte normal | heroique | prestige | tourment");
+            return true;
+        }
+
+        Map* map = player->FindMap();
+        if (map && map->IsDungeon())
+        {
+            handler->PSendSysMessage("Impossible de changer la difficulte a l'interieur d'une instance.");
+            return true;
+        }
+
+        if (Group* group = player->GetGroup())
+        {
+            if (!group->IsLeader(player->GetGUID()))
+            {
+                handler->PSendSysMessage("Seul le chef du groupe peut changer la difficulte du donjon.");
+                return true;
+            }
+            for (GroupReference* itr = group->GetFirstMember(); itr != nullptr; itr = itr->next())
+            {
+                Player* member = itr->GetSource();
+                if (member && member->IsInMap(member) && member->GetMap()->IsNonRaidDungeon())
+                {
+                    handler->PSendSysMessage("Un membre du groupe est encore dans un donjon.");
+                    return true;
+                }
+            }
+            group->ResetInstances(INSTANCE_RESET_CHANGE_DIFFICULTY, false, player);
+            group->SetDungeonDifficulty(diff);   // envoie aussi la difficulte a chaque membre
+        }
+        else
+        {
+            player->ResetInstances(INSTANCE_RESET_CHANGE_DIFFICULTY, false);
+            player->SetDungeonDifficulty(diff);
+            player->SendDungeonDifficulty(false);
+        }
         return true;
     }
 };

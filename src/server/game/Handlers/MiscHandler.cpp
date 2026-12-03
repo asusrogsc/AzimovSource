@@ -1206,6 +1206,7 @@ void WorldSession::HandleSetDungeonDifficultyOpcode(WorldPacket& recvData)
     {
         _player->ResetInstances(INSTANCE_RESET_CHANGE_DIFFICULTY, false);
         _player->SetDungeonDifficulty(Difficulty(mode));
+        _player->SendDungeonDifficulty(false); // Azimov : confirmer au client (sinon le menu revient à l'ancienne valeur)
     }
 }
 
