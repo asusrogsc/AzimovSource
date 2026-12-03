@@ -2,7 +2,7 @@
  * Azimov Online - Donjons avec sujets (façon retail « Follower Dungeons »)
  *
  * Le joueur choisit un rôle et un donjon dans la section « Donjon avec sujets » de l'outil donjons (addon).
- * Il est téléporté seul à l'entrée du donjon (mode normal) et le serveur complète le groupe avec 4 sujets PNJ :
+ * Il est téléporté seul à l'entrée du donjon (mode normal ou héroïque, selon la ligne choisie) et le serveur complète le groupe avec 4 sujets PNJ :
  *   - joueur tank      -> soigneur + 3 DPS
  *   - joueur soigneur  -> tank + 3 DPS
  *   - joueur DPS       -> tank + soigneur + 2 DPS
@@ -12,7 +12,7 @@
  *
  * Protocole addon (préfixe AZSUJ, chuchotement à soi-même) :
  *   client -> serveur : "AZSUJ_Q" (liste des donjons), "AZSUJ_E:<donjon>:<rôle>" (entrer ; rôle 0 tank, 1 soigneur, 2 DPS)
- *   serveur -> client : "L:<donjon>~<niv min>~<niv max>~<nom>" (une ligne par donjon), "F" (fin de liste), "M:<texte>",
+ *   serveur -> client : "L:<donjon>~<niv min>~<niv max>~<nom>~<difficulté>" (une ligne par donjon ; 0 normal, 1 héroïque), "F" (fin de liste), "M:<texte>",
  *                       "H:<entry>~<vie %>~<mana %>~<nom>" (état de chaque sujet, chaque seconde, pour les cadres de groupe)
  *
  * Réglages worldserver.conf :
@@ -167,10 +167,11 @@ namespace
         }
     }
 
-    // Donjons proposés au joueur : donjons normaux de l'outil, à son niveau, avec une entrée connue
+    // Donjons proposés au joueur : donjons normaux et héroïques de l'outil, à son niveau, avec une entrée connue
     bool IsOffered(lfg::LFGDungeonData const* d, uint8 level)
     {
-        return d && d->type == lfg::LFG_TYPE_DUNGEON && d->difficulty == DUNGEON_DIFFICULTY_NORMAL && !d->seasonal
+        return d && d->type == lfg::LFG_TYPE_DUNGEON && !d->seasonal
+            && (d->difficulty == DUNGEON_DIFFICULTY_NORMAL || d->difficulty == DUNGEON_DIFFICULTY_HEROIC)
             && (d->x != 0.0f || d->y != 0.0f) && level >= d->minlevel && level <= d->maxlevel
             && sMapStore.LookupEntry(d->map);
     }
@@ -181,7 +182,7 @@ namespace
         for (LFGDungeonEntry const* entry : sLFGDungeonStore)
             if (lfg::LFGDungeonData const* d = sLFGMgr->GetLFGDungeon(entry->ID))
                 if (IsOffered(d, level))
-                    Send(player, "L:" + std::to_string(d->id) + "~" + std::to_string(d->minlevel) + "~" + std::to_string(d->maxlevel) + "~" + d->name);
+                    Send(player, "L:" + std::to_string(d->id) + "~" + std::to_string(d->minlevel) + "~" + std::to_string(d->maxlevel) + "~" + d->name + "~" + std::to_string(d->difficulty));
         Send(player, "F");
     }
 
@@ -297,6 +298,12 @@ namespace
             return;
         }
 
+        if (player->GetMapId() == d->map && player->GetMap()->GetDifficulty() != Difficulty(d->difficulty))
+        {
+            Message(player, "Tu es déjà dans ce donjon dans un autre mode : sors d'abord pour changer de mode.");
+            return;
+        }
+
         std::vector<ObjectGuid> anciens;
         {
             std::lock_guard<std::mutex> guard(s_lock);
@@ -327,7 +334,7 @@ namespace
             return;
         }
 
-        player->SetDungeonDifficulty(DUNGEON_DIFFICULTY_NORMAL);
+        player->SetDungeonDifficulty(Difficulty(d->difficulty));   // normal ou héroïque selon la ligne choisie
         player->SendDungeonDifficulty(false);
         if (!player->TeleportTo(d->map, d->x, d->y, d->z, d->o))
         {
