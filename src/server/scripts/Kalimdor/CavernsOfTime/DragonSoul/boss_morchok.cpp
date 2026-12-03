@@ -4,18 +4,19 @@
  * IDs de sorts et mécaniques repris du script DS d'AshamaneCore (GPL, sorts identiques
  * entre 4.3.4 et Legion), nettoyé et adapté à l'API du fork Cataclysm Preservation :
  *  - Piétinement : dégâts partagés entre les joueurs touchés, double part pour les 2 plus proches
- *  - Armure écrasée : debuff empilable sur le tank
+ *  - Armure écrasée : debuff empilable sur le tank (Morchok et Kohcrom en héroïque)
  *  - Cristal résonnant : explose après 12 s, touche les 3 (10) / 7 (25) joueurs les plus proches,
- *    marqués Danger / Prudence / Sûr selon leur distance
- *  - Vortex terrestre -> Sang noir de la terre : le sang se répand en anneau, les piliers
- *    (Vengeance de la terre) bloquent la ligne de vue
+ *    marqués Danger / Prudence / Sûr selon leur distance, dégâts modulés selon distance et soakers
+ *  - Vortex terrestre -> Vengeance de la terre (piliers) -> Sang noir de la terre :
+ *    le sang se répand en anneau, les piliers bloquent la ligne de vue
  *  - Furieux à 20 %, Berserk à 7 min
- *  - Héroïque : Kohcrom apparaît à 90 % et répète les sorts quelques secondes après.
- *    Les deux doivent mourir : Morchok reste à 1 PV tant que Kohcrom vit (comme sur retail).
+ *  - Héroïque : Kohcrom apparaît à 90 %, se sépare de Morchok, génère ses propres piliers
+ *    et répète les sorts quelques secondes après. Morchok reste à 1 PV tant que Kohcrom vit.
  *  - Morchok rétrécit au fil des PV perdus
  */
 
 #include <algorithm>
+#include <set>
 #include "ScriptMgr.h"
 #include "ScriptedCreature.h"
 #include "InstanceScript.h"
@@ -25,6 +26,7 @@
 #include "GameObject.h"
 #include "Player.h"
 #include "SpellAuraEffects.h"
+#include "SpellInfo.h"
 #include "SpellScript.h"
 #include "dragon_soul.h"
 
@@ -108,10 +110,50 @@ static void RemoveCrystalMarks(InstanceScript* instance)
     instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_SAFE);
 }
 
+static void DespawnPillars(Creature* origin)
+{
+    std::list<GameObject*> pillars;
+    origin->GetGameObjectListWithEntryInGrid(pillars, GO_INNER_WALL, 250.0f);
+    for (GameObject* pillar : pillars)
+        pillar->Delete();
+}
+
+static void DespawnArenaObjects(Creature* origin)
+{
+    DespawnPillars(origin);
+
+    std::list<Creature*> crystals;
+    origin->GetCreatureListWithEntryInGrid(crystals, NPC_RESONATING_CRYSTAL, 250.0f);
+    for (Creature* crystal : crystals)
+        crystal->DespawnOrUnsummon();
+}
+
 static void CastCrystalNear(Creature* caster)
 {
-    Position pos = caster->GetNearPosition(frand(25.0f, 45.0f), frand(0.0f, float(2 * M_PI)));
-    caster->CastSpell(pos, SPELL_RESONATING_CRYSTAL, true);
+    Position bestPos = caster->GetPosition();
+    float bestDist = 0.0f;
+
+    // Plusieurs essais pour éviter de poser le cristal dans un obstacle juste à côté du boss
+    for (uint8 i = 0; i < 6; ++i)
+    {
+        float dist = frand(25.0f, 40.0f);
+        float angle = frand(0.0f, float(2 * M_PI));
+        Position candidate = caster->GetFirstCollisionPosition(dist, angle);
+        float z = candidate.GetPositionZ();
+        caster->UpdateAllowedPositionZ(candidate.GetPositionX(), candidate.GetPositionY(), z);
+        candidate.m_positionZ = z;
+
+        float d = caster->GetExactDist2d(candidate);
+        if (d > bestDist)
+        {
+            bestDist = d;
+            bestPos = candidate;
+            if (d >= 20.0f)
+                break;
+        }
+    }
+
+    caster->CastSpell(bestPos, SPELL_RESONATING_CRYSTAL, true);
 }
 
 // ---------------------------------------------------------------------------
@@ -119,21 +161,25 @@ static void CastCrystalNear(Creature* caster)
 // ---------------------------------------------------------------------------
 struct boss_morchok : public BossAI
 {
-    boss_morchok(Creature* creature) : BossAI(creature, DATA_MORCHOK), _furious(false), _kohcromSummoned(false) { }
+    boss_morchok(Creature* creature) : BossAI(creature, DATA_MORCHOK),
+        _furious(false), _kohcromSummoned(false), _kohcromPending(false), _inVortexPhase(false), _siegeEmoteTimer(2000) { }
 
     void Reset() override
     {
         _Reset();
         _furious = false;
         _kohcromSummoned = false;
+        _kohcromPending = false;
+        _inVortexPhase = false;
+        _siegeEmoteTimer = 2000;
         me->SetObjectScale(1.0f);
         // Héroïque : comme sur retail, Morchok ne peut pas mourir avant Kohcrom
         me->SetUnkillable(IsHeroic());
         RemoveCrystalMarks(instance);
-        DespawnPillars();
+        DespawnArenaObjects(me);
 
         // reste passif tant que le trash du siège n'est pas nettoyé (géré par l'instance)
-        if (instance->GetData(DATA_MORCHOK_TRASH))
+        if (instance && instance->GetData(DATA_MORCHOK_TRASH))
             me->SetReactState(REACT_AGGRESSIVE);
     }
 
@@ -161,13 +207,13 @@ struct boss_morchok : public BossAI
         _JustDied();
         Talk(SAY_DEATH);
         RemoveCrystalMarks(instance);
-        DespawnPillars();
+        DespawnArenaObjects(me);
     }
 
     void EnterEvadeMode(EvadeReason why) override
     {
         RemoveCrystalMarks(instance);
-        DespawnPillars();
+        DespawnArenaObjects(me);
         summons.DespawnAll();
         me->SetObjectScale(1.0f);
         BossAI::EnterEvadeMode(why);
@@ -183,8 +229,24 @@ struct boss_morchok : public BossAI
             summon->SetMaxHealth(me->GetMaxHealth());
             summon->SetHealth(me->GetHealth());
             summon->SetObjectScale(me->GetObjectScale());
-            if (Unit* victim = me->GetVictim())
-                summon->AI()->AttackStart(victim);
+
+            // Séparation physique des deux boss à l'apparition
+            float splitAngle = frand(0.0f, float(2 * M_PI));
+            Position morchokDest = me->GetFirstCollisionPosition(12.0f, splitAngle);
+            Position kohcromDest = me->GetFirstCollisionPosition(12.0f, splitAngle + float(M_PI));
+            // (Kohcrom ne lance plus SPELL_MORCHOK_JUMP : un seul saut, à l'opposé de Morchok)
+            me->GetMotionMaster()->MoveJump(morchokDest, 20.0f, 12.0f);
+            summon->GetMotionMaster()->MoveJump(kohcromDest, 20.0f, 12.0f);
+
+            // Cible en priorité le 2e tank en menace, avec une avance de menace pour qu'il le garde
+            Unit* offTarget = SelectTarget(SELECT_TARGET_MAXTHREAT, 1, 100.0f, true);
+            if (!offTarget)
+                offTarget = me->GetVictim();
+            if (offTarget)
+            {
+                summon->GetThreatManager().AddThreat(offTarget, 100000.0f, nullptr, true, true);
+                summon->AI()->AttackStart(offTarget);
+            }
         }
     }
 
@@ -205,10 +267,20 @@ struct boss_morchok : public BossAI
         float pct = me->GetHealthPct() - (100.0f * damage / std::max<uint32>(1, me->GetMaxHealth()));
         me->SetObjectScale(std::max(0.5f, 0.5f + 0.5f * std::max(0.0f, pct) / 100.0f));
 
+        // Évite de bloquer Morchok à 1 PV si tué en un coup avant l'invocation de Kohcrom
+        if (IsHeroic() && !_kohcromSummoned && damage >= me->GetHealth())
+        {
+            me->SetUnkillable(false);
+            return;
+        }
+
         if (IsHeroic() && !_kohcromSummoned && pct <= 90.0f)
         {
             _kohcromSummoned = true;
-            events.ScheduleEvent(EVENT_KOHCROM_RESUME, 0s); // traité dans UpdateAI
+            if (_inVortexPhase)
+                _kohcromPending = true;
+            else
+                events.ScheduleEvent(EVENT_KOHCROM_RESUME, 0s);
         }
 
         if (!_furious && pct <= 20.0f)
@@ -220,6 +292,21 @@ struct boss_morchok : public BossAI
 
     void UpdateAI(uint32 diff) override
     {
+        if (!me->IsInCombat())
+        {
+            if (instance && !instance->GetData(DATA_MORCHOK_TRASH))
+            {
+                if (_siegeEmoteTimer <= diff)
+                {
+                    me->HandleEmoteCommand(EMOTE_ONESHOT_ATTACK1H);
+                    _siegeEmoteTimer = urand(2500, 4000);
+                }
+                else
+                    _siegeEmoteTimer -= diff;
+            }
+            return;
+        }
+
         if (!UpdateVictim())
             return;
 
@@ -231,7 +318,7 @@ struct boss_morchok : public BossAI
 
         events.Update(diff);
 
-        if (me->HasUnitState(UNIT_STATE_CASTING))
+        if (!_inVortexPhase && me->HasUnitState(UNIT_STATE_CASTING))
             return;
 
         while (uint32 eventId = events.ExecuteEvent())
@@ -252,7 +339,8 @@ struct boss_morchok : public BossAI
                     events.Repeat(6s, 9s);
                     break;
                 case EVENT_RESONATING_CRYSTAL:
-                    if (events.GetTimeUntilEvent(EVENT_EARTHEN_VORTEX) > 13000)
+                    // En héroïque, garder 19 s avant le vortex pour que le cristal de Kohcrom (+4..6 s) explose avant
+                    if (events.GetTimeUntilEvent(EVENT_EARTHEN_VORTEX) > (IsHeroic() ? 19000u : 13000u))
                     {
                         Talk(SAY_CRYSTAL);
                         CastCrystalNear(me);
@@ -271,13 +359,23 @@ struct boss_morchok : public BossAI
                     DoCastSelf(SPELL_BLACK_BLOOD_OF_THE_EARTH);
                     break;
                 case EVENT_END_BLACK_BLOOD:
-                    DespawnPillars();
+                    _inVortexPhase = false;
+                    me->InterruptNonMeleeSpells(false);
+                    // Héroïque : si Kohcrom vit, son Sang noir tourne encore quelques secondes,
+                    // c'est lui qui retire les piliers à la fin du sien
+                    if (!IsHeroic() || !me->FindNearestCreature(NPC_KOHCROM, 250.0f, true))
+                        DespawnArenaObjects(me);
                     me->SetReactState(REACT_AGGRESSIVE);
                     if (Unit* victim = me->GetVictim())
                         AttackStart(victim);
                     events.ScheduleEvent(EVENT_STOMP, 15s);
                     events.ScheduleEvent(EVENT_CRUSH_ARMOR, 6s, 12s);
                     events.ScheduleEvent(EVENT_RESONATING_CRYSTAL, 18s);
+                    if (_kohcromPending)
+                    {
+                        _kohcromPending = false;
+                        events.ScheduleEvent(EVENT_KOHCROM_RESUME, 1s);
+                    }
                     break;
                 case EVENT_KOHCROM_RESUME:
                     Talk(SAY_KOHCROM);
@@ -291,16 +389,18 @@ struct boss_morchok : public BossAI
                     break;
             }
 
-            if (me->HasUnitState(UNIT_STATE_CASTING))
+            if (!_inVortexPhase && me->HasUnitState(UNIT_STATE_CASTING))
                 return;
         }
 
-        DoMeleeAttackIfReady();
+        if (!_inVortexPhase)
+            DoMeleeAttackIfReady();
     }
 
 private:
     void StopForVortex()
     {
+        _inVortexPhase = true;
         me->SetReactState(REACT_PASSIVE);
         me->AttackStop();
         events.CancelEvent(EVENT_STOMP);
@@ -320,35 +420,32 @@ private:
                     summon->AI()->DoAction(action);
     }
 
-    void DespawnPillars()
-    {
-        std::list<GameObject*> pillars;
-        me->GetGameObjectListWithEntryInGrid(pillars, GO_INNER_WALL, 150.0f);
-        for (GameObject* pillar : pillars)
-            pillar->Delete();
-    }
-
     bool _furious;
     bool _kohcromSummoned;
+    bool _kohcromPending;
+    bool _inVortexPhase;
+    uint32 _siegeEmoteTimer;
 };
 
 // ---------------------------------------------------------------------------
-// Kohcrom (héroïque) : répète Piétinement / Cristal / Vortex de Morchok avec un décalage
+// Kohcrom (héroïque) : répète Piétinement / Armure écrasée / Cristal / Vortex avec un décalage
 // ---------------------------------------------------------------------------
 struct npc_morchok_kohcrom : public ScriptedAI
 {
-    npc_morchok_kohcrom(Creature* creature) : ScriptedAI(creature), _furious(false) { }
+    npc_morchok_kohcrom(Creature* creature) : ScriptedAI(creature), _furious(false), _inVortexPhase(false) { }
 
     void Reset() override
     {
         _events.Reset();
         _furious = false;
+        _inVortexPhase = false;
     }
 
     void IsSummonedBy(Unit* /*summoner*/) override
     {
-        DoCastSelf(SPELL_MORCHOK_JUMP, true);
+        // Le saut est géré par Morchok (JustSummoned) : pas de SPELL_MORCHOK_JUMP ici
         DoZoneInCombat();
+        _events.ScheduleEvent(EVENT_CRUSH_ARMOR, 6s, 9s);
     }
 
     void DoAction(int32 action) override
@@ -363,9 +460,11 @@ struct npc_morchok_kohcrom : public ScriptedAI
                 break;
             case ACTION_KOHCROM_VORTEX:
                 _events.Reset();
+                _inVortexPhase = true;
                 me->SetReactState(REACT_PASSIVE);
                 me->AttackStop();
                 DoCastAOE(SPELL_EARTHEN_VORTEX, true);
+                DoCastSelf(SPELL_EARTHS_VENGEANCE);
                 _events.ScheduleEvent(EVENT_BLACK_BLOOD, 5s);
                 _events.ScheduleEvent(EVENT_END_BLACK_BLOOD, 22s);
                 break;
@@ -391,9 +490,21 @@ struct npc_morchok_kohcrom : public ScriptedAI
         if (!UpdateVictim())
             return;
 
+        if (InstanceScript* instance = me->GetInstanceScript())
+        {
+            if (Creature* morchok = instance->GetCreature(DATA_MORCHOK))
+            {
+                if (me->GetDistance(morchok->GetHomePosition()) > MORCHOK_EVADE_RANGE)
+                {
+                    morchok->AI()->EnterEvadeMode(EVADE_REASON_BOUNDARY);
+                    return;
+                }
+            }
+        }
+
         _events.Update(diff);
 
-        if (me->HasUnitState(UNIT_STATE_CASTING))
+        if (!_inVortexPhase && me->HasUnitState(UNIT_STATE_CASTING))
             return;
 
         while (uint32 eventId = _events.ExecuteEvent())
@@ -403,6 +514,10 @@ struct npc_morchok_kohcrom : public ScriptedAI
                 case EVENT_STOMP:
                     DoCastSelf(SPELL_STOMP);
                     break;
+                case EVENT_CRUSH_ARMOR:
+                    DoCastVictim(SPELL_CRUSH_ARMOR);
+                    _events.Repeat(6s, 9s);
+                    break;
                 case EVENT_RESONATING_CRYSTAL:
                     CastCrystalNear(me);
                     break;
@@ -410,24 +525,30 @@ struct npc_morchok_kohcrom : public ScriptedAI
                     DoCastSelf(SPELL_BLACK_BLOOD_OF_THE_EARTH);
                     break;
                 case EVENT_END_BLACK_BLOOD:
+                    _inVortexPhase = false;
+                    me->InterruptNonMeleeSpells(false);
+                    DespawnPillars(me);
                     me->SetReactState(REACT_AGGRESSIVE);
                     if (Unit* victim = me->GetVictim())
                         AttackStart(victim);
+                    _events.ScheduleEvent(EVENT_CRUSH_ARMOR, 6s, 9s);
                     break;
                 default:
                     break;
             }
 
-            if (me->HasUnitState(UNIT_STATE_CASTING))
+            if (!_inVortexPhase && me->HasUnitState(UNIT_STATE_CASTING))
                 return;
         }
 
-        DoMeleeAttackIfReady();
+        if (!_inVortexPhase)
+            DoMeleeAttackIfReady();
     }
 
 private:
     EventMap _events;
     bool _furious;
+    bool _inVortexPhase;
 };
 
 // ---------------------------------------------------------------------------
@@ -479,17 +600,33 @@ private:
     void MarkTargets()
     {
         std::list<Player*> players;
-        me->GetPlayerListInGrid(players, 200.0f);
-        players.remove_if([](Player* p) { return !p->IsAlive() || p->IsGameMaster(); });
-        players.sort([this](Player* a, Player* b) { return me->GetExactDist2d(a) < me->GetExactDist2d(b); });
+        me->GetPlayerListInGrid(players, 300.0f);
+
+        std::list<Player*> candidates;
+        for (Player* p : players)
+            if (p->IsAlive() && !p->IsGameMaster())
+                candidates.push_back(p);
+
+        candidates.sort([this](Player* a, Player* b) { return me->GetExactDist2d(a) < me->GetExactDist2d(b); });
 
         uint32 maxTargets = me->GetMap()->Is25ManRaid() ? 7 : 3;
+        std::set<ObjectGuid> targeted;
         uint32 count = 0;
+        for (Player* player : candidates)
+        {
+            if (count++ >= maxTargets)
+                break;
+            targeted.insert(player->GetGUID());
+        }
+
         for (Player* player : players)
         {
-            bool targeted = count++ < maxTargets;
-            float dist = me->GetExactDist2d(player);
-            uint32 wanted = !targeted ? 0 : (dist > 30.0f ? SPELL_DANGER : (dist > 15.0f ? SPELL_WARNING : SPELL_SAFE));
+            uint32 wanted = 0;
+            if (targeted.count(player->GetGUID()))
+            {
+                float dist = me->GetExactDist2d(player);
+                wanted = dist > 30.0f ? SPELL_DANGER : (dist > 15.0f ? SPELL_WARNING : SPELL_SAFE);
+            }
 
             for (uint32 spellId : { uint32(SPELL_DANGER), uint32(SPELL_WARNING), uint32(SPELL_SAFE) })
                 if (spellId != wanted)
@@ -504,12 +641,14 @@ private:
 };
 
 // ---------------------------------------------------------------------------
-// 103414 - Piétinement : dégâts partagés, double part pour les 2 plus proches
+// 103414 - Piétinement : dégâts partagés entre joueurs, double part pour les 2 plus proches
 // ---------------------------------------------------------------------------
 class spell_morchok_stomp : public SpellScript
 {
     void FilterTargets(std::list<WorldObject*>& targets)
     {
+        targets.remove_if([](WorldObject* obj) { return !obj->IsPlayer(); });
+
         _targetCount = uint32(targets.size());
         if (targets.empty())
             return;
@@ -527,7 +666,7 @@ class spell_morchok_stomp : public SpellScript
 
     void HandleDamage(SpellEffIndex /*effIndex*/)
     {
-        if (!_targetCount)
+        if (!_targetCount || !GetHitUnit())
             return;
 
         // 2 parts pour les deux plus proches, 1 part pour les autres
@@ -548,7 +687,7 @@ class spell_morchok_stomp : public SpellScript
 };
 
 // ---------------------------------------------------------------------------
-// 103545 - Explosion du cristal : ne touche que les joueurs marqués
+// 103545 - Explosion du cristal : joueurs marqués uniquement + pénalité distance/soakers
 // ---------------------------------------------------------------------------
 class spell_morchok_resonating_crystal_dmg : public SpellScript
 {
@@ -559,11 +698,69 @@ class spell_morchok_resonating_crystal_dmg : public SpellScript
             Unit* unit = obj->ToUnit();
             return !unit || !(unit->HasAura(SPELL_DANGER) || unit->HasAura(SPELL_WARNING) || unit->HasAura(SPELL_SAFE));
         });
+
+        _targetCount = uint32(targets.size());
+    }
+
+    void HandleDamage(SpellEffIndex /*effIndex*/)
+    {
+        Unit* caster = GetCaster();
+        Unit* target = GetHitUnit();
+        if (!caster || !target || !_targetCount)
+            return;
+
+        uint32 expected = caster->GetMap()->Is25ManRaid() ? 7 : 3;
+        float soakerFactor = _targetCount < expected ? float(expected) / float(_targetCount) : 1.0f;
+
+        float dist = caster->GetExactDist2d(target);
+        float distFactor = 1.0f;
+        if (dist > 30.0f)
+            distFactor = 3.0f;
+        else if (dist > 15.0f)
+            distFactor = 1.75f;
+
+        SetHitDamage(int32(GetHitDamage() * soakerFactor * distFactor));
     }
 
     void Register() override
     {
         OnObjectAreaTargetSelect.Register(&spell_morchok_resonating_crystal_dmg::FilterTargets, EFFECT_ALL, TARGET_UNIT_DEST_AREA_ENEMY);
+        OnEffectHitTarget.Register(&spell_morchok_resonating_crystal_dmg::HandleDamage, EFFECT_0, SPELL_EFFECT_SCHOOL_DAMAGE);
+    }
+
+    uint32 _targetCount = 0;
+};
+
+// ---------------------------------------------------------------------------
+// 103821 - Vortex terrestre : en héroïque, chaque boss attire les joueurs les plus proches de lui
+// ---------------------------------------------------------------------------
+class spell_morchok_earthen_vortex : public SpellScript
+{
+    void FilterTargets(std::list<WorldObject*>& targets)
+    {
+        Unit* caster = GetCaster();
+        if (!caster || !caster->GetMap()->IsHeroic())
+            return;
+
+        InstanceScript* instance = caster->GetInstanceScript();
+        if (!instance)
+            return;
+
+        Creature* morchok = instance->GetCreature(DATA_MORCHOK);
+        Creature* kohcrom = caster->FindNearestCreature(NPC_KOHCROM, 250.0f, true);
+        if (!morchok || !kohcrom || !morchok->IsAlive())
+            return;
+
+        Unit* other = (caster->GetGUID() == morchok->GetGUID()) ? static_cast<Unit*>(kohcrom) : static_cast<Unit*>(morchok);
+        targets.remove_if([caster, other](WorldObject* obj)
+        {
+            return caster->GetExactDist2d(obj) > other->GetExactDist2d(obj);
+        });
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect.Register(&spell_morchok_earthen_vortex::FilterTargets, EFFECT_ALL, TARGET_UNIT_SRC_AREA_ENEMY);
     }
 };
 
@@ -578,11 +775,24 @@ class spell_morchok_black_blood_of_the_earth : public AuraScript
         if (!caster)
             return;
 
+        std::list<GameObject*> pillars;
+        caster->GetGameObjectListWithEntryInGrid(pillars, GO_INNER_WALL, 100.0f);
+
         float radius = aurEff->GetTickNumber() * BLACK_BLOOD_RING_STEP;
         for (float angle = 0.0f; angle < float(2 * M_PI); angle += 0.3f)
         {
             Position pos = caster->GetNearPosition(radius, angle);
-            caster->CastSpell(pos, SPELL_BLACK_BLOOD_DUMMY, true);
+            bool blocked = false;
+            for (GameObject* pillar : pillars)
+            {
+                if (pillar->IsInBetween(caster, pos, 3.0f))
+                {
+                    blocked = true;
+                    break;
+                }
+            }
+            if (!blocked)
+                caster->CastSpell(pos, SPELL_BLACK_BLOOD_DUMMY, true);
         }
     }
 
@@ -610,7 +820,7 @@ class spell_morchok_black_blood_of_the_earth_dmg : public SpellScript
         }
 
         std::list<GameObject*> pillars;
-        caster->GetGameObjectListWithEntryInGrid(pillars, GO_INNER_WALL, 100.0f);
+        caster->GetGameObjectListWithEntryInGrid(pillars, GO_INNER_WALL, 120.0f);
         for (GameObject* pillar : pillars)
             targets.remove_if([caster, pillar](WorldObject* obj) { return pillar->IsInBetween(caster, obj, 3.0f); });
     }
@@ -630,6 +840,7 @@ void AddSC_boss_morchok()
     RegisterDragonSoulCreatureAI(npc_morchok_resonating_crystal);
     RegisterSpellScript(spell_morchok_stomp);
     RegisterSpellScript(spell_morchok_resonating_crystal_dmg);
+    RegisterSpellScript(spell_morchok_earthen_vortex);
     RegisterSpellScript(spell_morchok_black_blood_of_the_earth);
     RegisterSpellScript(spell_morchok_black_blood_of_the_earth_dmg);
 }

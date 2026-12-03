@@ -1239,6 +1239,12 @@ template<typename T, typename F, typename O>
 void CreateSpellOrAuraScripts(uint32 spellId, std::vector<T*>& scriptVector, F&& extractor, O* objectInvoker)
 {
     SpellScriptsBounds bounds = sObjectMgr->GetSpellScriptsBounds(spellId);
+    if (bounds.first == bounds.second)
+    {
+        uint32 baseSpellId = sSpellMgr->GetSpellIdForDifficulty(spellId, REGULAR_DIFFICULTY);
+        if (baseSpellId != spellId)
+            bounds = sObjectMgr->GetSpellScriptsBounds(baseSpellId);
+    }
     for (auto itr = bounds.first; itr != bounds.second; ++itr)
     {
         // When the script is disabled continue with the next one
