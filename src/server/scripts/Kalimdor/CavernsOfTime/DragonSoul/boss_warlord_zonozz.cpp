@@ -161,10 +161,18 @@ struct boss_warlord_zonozz : public BossAI
     void Reset() override
     {
         _Reset();
+        _inTantrum = false;
         me->SetReactState(REACT_AGGRESSIVE);
         me->RemoveAurasDueToSpell(SPELL_VOID_DIFFUSION_DEBUFF);
-        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_BLACK_BLOOD_OF_GORATH_10);
-        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_BLACK_BLOOD_OF_GORATH_25);
+        me->RemoveAurasDueToSpell(SPELL_DARKNESS);
+        me->RemoveAurasDueToSpell(SPELL_BLACK_BLOOD_OF_GORATH_SELF);
+        me->RemoveAurasDueToSpell(SPELL_FOCUSED_ANGER);
+        if (instance)
+        {
+            instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_BLACK_BLOOD_OF_GORATH_10);
+            instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_BLACK_BLOOD_OF_GORATH_25);
+            instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_DISRUPTING_SHADOWS);
+        }
     }
 
     void MoveInLineOfSight(Unit* who) override
@@ -205,15 +213,25 @@ struct boss_warlord_zonozz : public BossAI
     void JustDied(Unit* /*killer*/) override
     {
         _JustDied();
+        _inTantrum = false;
         ZonozzSpeak(me, SAY_Z_DEATH);
-        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_BLACK_BLOOD_OF_GORATH_10);
-        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_BLACK_BLOOD_OF_GORATH_25);
+        if (instance)
+        {
+            instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_BLACK_BLOOD_OF_GORATH_10);
+            instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_BLACK_BLOOD_OF_GORATH_25);
+            instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_DISRUPTING_SHADOWS);
+        }
     }
 
     void EnterEvadeMode(EvadeReason why) override
     {
-        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_BLACK_BLOOD_OF_GORATH_10);
-        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_BLACK_BLOOD_OF_GORATH_25);
+        _inTantrum = false;
+        if (instance)
+        {
+            instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_BLACK_BLOOD_OF_GORATH_10);
+            instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_BLACK_BLOOD_OF_GORATH_25);
+            instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_DISRUPTING_SHADOWS);
+        }
         summons.DespawnAll();
         BossAI::EnterEvadeMode(why);
     }
@@ -230,9 +248,6 @@ struct boss_warlord_zonozz : public BossAI
             case NPC_EYE_OF_GORATH:
             case NPC_FLAIL_OF_GORATH:
             case NPC_CLAW_OF_GORATH:
-                // héroïque : chaque tentacule vivante = un stack de Sang noir sur le raid
-                if (IsHeroic())
-                    DoCastAOE(BlackBloodSpell(me), true);
                 DoZoneInCombat(summon);
                 break;
             default:
@@ -252,16 +267,8 @@ struct boss_warlord_zonozz : public BossAI
             case NPC_EYE_OF_GORATH:
             case NPC_FLAIL_OF_GORATH:
             case NPC_CLAW_OF_GORATH:
-            {
-                // une tentacule en moins = un stack en moins
-                uint32 spellId = BlackBloodSpell(me);
-                Map::PlayerList const& players = me->GetMap()->GetPlayers();
-                for (auto itr = players.begin(); itr != players.end(); ++itr)
-                    if (Player* player = itr->GetSource())
-                        if (Aura* aura = player->GetAura(spellId))
-                            aura->ModStackAmount(-1);
+                SyncHeroicBlackBlood();
                 break;
-            }
             default:
                 break;
         }
@@ -345,18 +352,26 @@ struct boss_warlord_zonozz : public BossAI
                         DoCastSelf(SPELL_BLACK_BLOOD_OF_GORATH_SELF, true);
                     DoCastSelf(SPELL_TANTRUM);
                     SpawnTentacles();
+                    if (IsHeroic())
+                        SyncHeroicBlackBlood();
                     events.ScheduleEvent(EVENT_Z_TANTRUM_FIGHT, 11s);
                     events.ScheduleEvent(EVENT_Z_TANTRUM_END, 30s);
                     break;
                 case EVENT_Z_TANTRUM_FIGHT:
                     me->SetReactState(REACT_AGGRESSIVE);
-                    if (Unit* victim = me->GetVictim())
+                    // AttackStop() a vidé la cible pendant la phase : on en reprend une dans la liste de menace
+                    if (Unit* victim = me->SelectVictim())
                         AttackStart(victim);
                     break;
                 case EVENT_Z_TANTRUM_END:
                     _inTantrum = false;
+                    me->RemoveAurasDueToSpell(SPELL_DARKNESS);
+                    me->RemoveAurasDueToSpell(SPELL_BLACK_BLOOD_OF_GORATH_SELF);
                     // en normal les Yeux disparaissent à la fin de la phase
-                    if (!IsHeroic())
+                    // héroïque : les tentacules restent, le Sang noir garde une pile par tentacule vivante
+                    if (IsHeroic())
+                        SyncHeroicBlackBlood();
+                    else
                         summons.DespawnEntry(NPC_EYE_OF_GORATH);
                     events.ScheduleEvent(EVENT_Z_VOID, 13s, 14s);
                     events.ScheduleEvent(EVENT_Z_FOCUSED_ANGER, 6s);
@@ -389,6 +404,53 @@ private:
             me->SummonCreature(NPC_CLAW_OF_GORATH, TentaclePos[12 + i], TEMPSUMMON_CORPSE_TIMED_DESPAWN, 3s);
     }
 
+    void SyncHeroicBlackBlood()
+    {
+        uint32 aliveTentacles = 0;
+        for (ObjectGuid const& guid : summons)
+        {
+            if (Creature* summon = ObjectAccessor::GetCreature(*me, guid))
+            {
+                if (!summon->IsAlive())
+                    continue;
+
+                switch (summon->GetEntry())
+                {
+                    case NPC_EYE_OF_GORATH:
+                    case NPC_FLAIL_OF_GORATH:
+                    case NPC_CLAW_OF_GORATH:
+                        ++aliveTentacles;
+                        break;
+                    default:
+                        break;
+                }
+            }
+        }
+
+        uint32 spellId = BlackBloodSpell(me);
+        Map::PlayerList const& players = me->GetMap()->GetPlayers();
+        for (auto itr = players.begin(); itr != players.end(); ++itr)
+        {
+            Player* player = itr->GetSource();
+            if (!player || player->IsGameMaster())
+                continue;
+
+            if (!aliveTentacles || !player->IsAlive())
+            {
+                player->RemoveAurasDueToSpell(spellId);
+                continue;
+            }
+
+            // AddAura plutôt qu'un CastSpell : le sort est une AoE, un cast par joueur
+            // empilerait les stacks sur tout le raid à chaque appel
+            Aura* aura = player->GetAura(spellId);
+            if (!aura)
+                aura = me->AddAura(spellId, player);
+            if (aura)
+                aura->SetStackAmount(uint8(std::min<uint32>(aliveTentacles, 255)));
+        }
+    }
+
     bool _introDone;
     bool _inTantrum = false;
 };
@@ -410,6 +472,12 @@ struct npc_zonozz_void_of_the_unmaking : public ScriptedAI
         me->SetDisableGravity(true);
         me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
         _events.ScheduleEvent(EVENT_V_LAUNCH, 5s);
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (!_finished && type == POINT_MOTION_TYPE && id == 1)
+            MoveStraight(_angle);
     }
 
     void UpdateAI(uint32 diff) override
@@ -453,23 +521,25 @@ private:
     // retourne false si la sphère a fini son trajet
     bool CheckPosition()
     {
+        if (_finished)
+            return false;
+
         // sortie de la salle : éruption sur tout le raid
         if (ZonozzCenter.GetExactDist2d(me) > ZONOZZ_ROOM_RADIUS)
         {
+            _finished = true;
             me->StopMoving();
             DoCastAOE(SPELL_BLACK_BLOOD_ERUPTION, true);
             me->DespawnOrUnsummon(500ms);
             return false;
         }
 
-        if (_bounceCooldown)
-            return true;
-
-        // retour sur Zon'ozz après au moins un rebond
-        if (_bounced)
+        // retour sur Zon'ozz après au moins un rebond (même si renvoyée au corps à corps)
+        if (_bounced && _bounceCooldown <= 1250)
             if (Creature* zonozz = ObjectAccessor::GetCreature(*me, _summonerGUID))
-                if (zonozz->IsAlive() && me->GetExactDist2d(zonozz) < 4.0f)
+                if (zonozz->IsAlive() && me->GetExactDist2d(zonozz) <= zonozz->GetCombatReach() + 4.0f)
                 {
+                    _finished = true;
                     uint32 stacks = me->GetAuraCount(SPELL_VOID_DIFFUSION_BUFF);
                     zonozz->AI()->SetData(DATA_VOID_RETURNED, stacks);
                     me->StopMoving();
@@ -477,16 +547,22 @@ private:
                     return false;
                 }
 
-        // un joueur bloque la sphère : dégâts partagés, +1 stack, demi-tour
-        if (Player* player = me->SelectNearestPlayer(3.0f))
+        if (_bounceCooldown)
+            return true;
+
+        // un joueur bloque la sphère : détection en 2D (la sphère flotte à +2m)
+        std::list<Player*> players;
+        me->GetPlayerListInGrid(players, 5.0f);
+        for (Player* player : players)
         {
-            if (player->IsAlive() && !player->IsGameMaster())
+            if (player->IsAlive() && !player->IsGameMaster() && me->GetExactDist2d(player) <= 3.5f)
             {
                 DoCastAOE(SPELL_VOID_DIFFUSION_DMG, true);
                 DoCastSelf(SPELL_VOID_DIFFUSION_BUFF, true);
                 _bounced = true;
                 _bounceCooldown = 1500;
                 MoveStraight(Position::NormalizeOrientation(_angle + float(M_PI)));
+                break;
             }
         }
         return true;
@@ -495,11 +571,10 @@ private:
     void MoveStraight(float angle)
     {
         _angle = angle;
-        float x = me->GetPositionX() + 200.0f * std::cos(angle);
-        float y = me->GetPositionY() + 200.0f * std::sin(angle);
+        float x = me->GetPositionX() + 12.0f * std::cos(angle);
+        float y = me->GetPositionY() + 12.0f * std::sin(angle);
         float z = BowlHeight(x, y) + 2.0f;
         me->SetFacingTo(angle);
-        me->GetMotionMaster()->Clear();
         me->GetMotionMaster()->MovePoint(1, x, y, z, false, 5.0f);
     }
 
@@ -507,6 +582,7 @@ private:
     ObjectGuid _summonerGUID;
     float _angle = 0.0f;
     bool _bounced = false;
+    bool _finished = false;
     uint32 _bounceCooldown = 0;
 };
 
@@ -585,12 +661,25 @@ struct npc_zonozz_tentacle : public ScriptedAI
                     _events.Repeat(7s, 10s);
                     break;
                 case EVENT_T_OOZE_SPIT:
-                    // crache seulement si personne n'est au corps à corps
-                    if (!me->IsWithinMeleeRange(me->GetVictim()))
+                {
+                    // crache seulement si aucun joueur n'est au corps à corps
+                    bool hasMelee = false;
+                    std::list<Player*> players;
+                    me->GetPlayerListInGrid(players, 15.0f);
+                    for (Player* player : players)
+                    {
+                        if (player->IsAlive() && !player->IsGameMaster() && me->IsWithinMeleeRange(player))
+                        {
+                            hasMelee = true;
+                            break;
+                        }
+                    }
+                    if (!hasMelee)
                         if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 0.0f, true))
                             DoCast(target, SPELL_OOZE_SPIT);
                     _events.Repeat(6s);
                     break;
+                }
                 default:
                     break;
             }
@@ -614,6 +703,8 @@ class spell_zonozz_disrupting_shadows : public SpellScript
 {
     void FilterTargets(std::list<WorldObject*>& targets)
     {
+        targets.remove_if([](WorldObject* obj) { return !obj->IsPlayer(); });
+
         if (targets.size() <= 1)
             return;
 
@@ -650,6 +741,7 @@ class spell_zonozz_void_diffusion_dmg : public SpellScript
 {
     void CountTargets(std::list<WorldObject*>& targets)
     {
+        targets.remove_if([](WorldObject* obj) { return !obj->IsPlayer(); });
         _targetCount = uint32(targets.size());
     }
 

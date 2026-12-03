@@ -117,7 +117,8 @@ enum YorsahjEvents
 
 enum YorsahjMisc
 {
-    GUID_GLOBULE_ARRIVED = 1
+    GUID_GLOBULE_ARRIVED = 1,
+    POINT_G_CENTER       = 1
 };
 
 // Cri en shath'yar + chuchotement de la traduction (groupe + 1)
@@ -179,8 +180,16 @@ struct boss_yorsahj_the_unsleeping : public BossAI
         _globules.clear();
         _inBloodPhase = false;
         _glowing = false;
+        _secondMinionWave = false;
+        _secondManaVoid = false;
+        _lastCombination = 255;
         me->SetReactState(REACT_AGGRESSIVE);
         RemoveBloodAuras();
+        if (instance)
+        {
+            instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_DEEP_CORRUPTION);
+            instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_DEEP_CORRUPTION_AURA);
+        }
     }
 
     void MoveInLineOfSight(Unit* who) override
@@ -220,13 +229,23 @@ struct boss_yorsahj_the_unsleeping : public BossAI
     {
         _JustDied();
         YorsahjSpeak(me, SAY_Y_DEATH);
-        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_DEEP_CORRUPTION_AURA);
+        RemoveBloodAuras();
+        if (instance)
+        {
+            instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_DEEP_CORRUPTION);
+            instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_DEEP_CORRUPTION_AURA);
+        }
     }
 
     void EnterEvadeMode(EvadeReason why) override
     {
         summons.DespawnAll();
-        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_DEEP_CORRUPTION_AURA);
+        RemoveBloodAuras();
+        if (instance)
+        {
+            instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_DEEP_CORRUPTION);
+            instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_DEEP_CORRUPTION_AURA);
+        }
         BossAI::EnterEvadeMode(why);
     }
 
@@ -236,8 +255,13 @@ struct boss_yorsahj_the_unsleeping : public BossAI
 
         if (GlobuleIndex(summon->GetEntry()) >= 0)
             _globules.insert(summon->GetGUID());
+        else if (summon->GetEntry() == NPC_MAW_OF_SHUMA)
+        {
+            summon->SetDisableGravity(true);
+            summon->SetCanFly(true);
+        }
         else if (summon->GetEntry() == NPC_MANA_VOID)
-            summon->GetMotionMaster()->MoveRandom(25.0f);
+            summon->GetMotionMaster()->MoveRandom(20.0f);
         else if (summon->GetEntry() == NPC_FORGOTTEN_ONE)
             DoZoneInCombat(summon);
     }
@@ -247,6 +271,7 @@ struct boss_yorsahj_the_unsleeping : public BossAI
         BossAI::SummonedCreatureDies(summon, killer);
 
         // un globule tué avant d'arriver ne donne rien
+        // (Vapeurs fusionnées : gérées par le globule mourant, npc_yorsahj_globule::JustDied)
         if (_globules.erase(summon->GetGUID()))
             TryEndBloodPhase();
     }
@@ -278,7 +303,7 @@ struct boss_yorsahj_the_unsleeping : public BossAI
 
         events.Update(diff);
 
-        if (me->HasUnitState(UNIT_STATE_CASTING))
+        if (!_inBloodPhase && me->HasUnitState(UNIT_STATE_CASTING))
             return;
 
         while (uint32 eventId = events.ExecuteEvent())
@@ -335,17 +360,22 @@ struct boss_yorsahj_the_unsleeping : public BossAI
                     events.Repeat(25s);
                     break;
                 case EVENT_Y_MANA_VOID:
-                    DoCastAOE(SPELL_MANA_VOID);
-                    events.ScheduleEvent(EVENT_Y_MANA_VOID_SUMMON, 5s);
+                    DoCastSelf(SPELL_MANA_VOID_SUMMON, true);
+                    events.ScheduleEvent(EVENT_Y_MANA_VOID_SUMMON, 1500ms);
+                    if (_glowing && !_secondManaVoid)
+                    {
+                        _secondManaVoid = true;
+                        events.Repeat(30s);
+                    }
                     break;
                 case EVENT_Y_MANA_VOID_SUMMON:
-                    DoCastSelf(SPELL_MANA_VOID_SUMMON);
+                    DoCastAOE(SPELL_MANA_VOID);
                     break;
                 default:
                     break;
             }
 
-            if (me->HasUnitState(UNIT_STATE_CASTING))
+            if (!_inBloodPhase && me->HasUnitState(UNIT_STATE_CASTING))
                 return;
         }
 
@@ -371,6 +401,7 @@ private:
         RemoveBloodAuras();
         _glowing = false;
         _secondMinionWave = false;
+        _secondManaVoid = false;
         _inBloodPhase = true;
 
         me->SetReactState(REACT_PASSIVE);
@@ -386,7 +417,12 @@ private:
         uint32 spellId = 0;
         std::vector<uint32> entries;
         bool heroic = IsHeroic();
-        switch (urand(0, 5))
+        uint8 combo = urand(0, 5);
+        if (combo == _lastCombination)
+            combo = (combo + urand(1, 5)) % 6;
+        _lastCombination = combo;
+
+        switch (combo)
         {
             case 0: entries = { NPC_SHADOWED_GLOBULE, NPC_ACIDIC_GLOBULE, NPC_COBALT_GLOBULE };  if (heroic) entries.push_back(NPC_DARK_GLOBULE);     spellId = SPELL_COLOR_COMBINATION_1; break;
             case 1: entries = { NPC_ACIDIC_GLOBULE, NPC_CRIMSON_GLOBULE, NPC_DARK_GLOBULE };     if (heroic) entries.push_back(NPC_COBALT_GLOBULE);   spellId = SPELL_COLOR_COMBINATION_2; break;
@@ -441,6 +477,7 @@ private:
 
         _inBloodPhase = false;
         events.CancelEvent(EVENT_Y_BLOOD_TIMEOUT);
+        me->InterruptNonMeleeSpells(false);
 
         if (me->HasAura(SPELL_CRIMSON_BLOOD_OF_SHUMA))
             events.ScheduleEvent(EVENT_Y_SEARING_BLOOD, 5s, 7s);
@@ -454,7 +491,8 @@ private:
             events.ScheduleEvent(EVENT_Y_MANA_VOID, 2s, 3s);
 
         me->SetReactState(REACT_AGGRESSIVE);
-        if (Unit* victim = me->GetVictim())
+        // AttackStop() a vidé la cible au début de la phase : on en reprend une dans la liste de menace
+        if (Unit* victim = me->SelectVictim())
             AttackStart(victim);
 
         events.ScheduleEvent(EVENT_Y_VOID_BOLT, 6s, 7s);
@@ -466,6 +504,8 @@ private:
     bool _inBloodPhase = false;
     bool _glowing = false;
     bool _secondMinionWave = false;
+    bool _secondManaVoid = false;
+    uint8 _lastCombination = 255;
 };
 
 // ---------------------------------------------------------------------------
@@ -502,6 +542,13 @@ struct npc_yorsahj_globule : public ScriptedAI
         _events.ScheduleEvent(EVENT_G_MOVE, 3s);
     }
 
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type == POINT_MOTION_TYPE && id == POINT_G_CENTER)
+            if (Creature* yorsahj = ObjectAccessor::GetCreature(*me, _yorsahjGUID))
+                yorsahj->AI()->SetGUID(me->GetGUID(), GUID_GLOBULE_ARRIVED);
+    }
+
     void JustDied(Unit* /*killer*/) override
     {
         DoCastAOE(SPELL_FUSING_VAPORS_IMMUNE, true);
@@ -521,13 +568,13 @@ struct npc_yorsahj_globule : public ScriptedAI
                     me->SetSpeedRate(MOVE_RUN, 0.47142876f);
                     me->SetSpeedRate(MOVE_WALK, 0.47142876f);
                     if (Creature* yorsahj = ObjectAccessor::GetCreature(*me, _yorsahjGUID))
-                        me->GetMotionMaster()->MoveFollow(yorsahj, 0.0f, 0.0f);
+                        me->GetMotionMaster()->MovePoint(POINT_G_CENTER, yorsahj->GetPosition());
                     _events.ScheduleEvent(EVENT_G_CHECK, 500ms);
                     break;
                 case EVENT_G_CHECK:
                     if (Creature* yorsahj = ObjectAccessor::GetCreature(*me, _yorsahjGUID))
                     {
-                        if (me->GetExactDist2d(yorsahj) <= 4.0f)
+                        if (me->IsWithinDistInMap(yorsahj, 2.5f))
                         {
                             yorsahj->AI()->SetGUID(me->GetGUID(), GUID_GLOBULE_ARRIVED);
                             break;
@@ -566,10 +613,33 @@ struct npc_yorsahj_forgotten_one : public ScriptedAI
         me->DespawnOrUnsummon(3s);
     }
 
+    void PickFixateTarget()
+    {
+        if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 0.0f, true))
+        {
+            _fixateTargetGUID = target->GetGUID();
+            ResetThreatList();
+            AddThreat(target, 1000000.0f);
+            AttackStart(target);
+        }
+    }
+
     void UpdateAI(uint32 diff) override
     {
         if (!UpdateVictim())
             return;
+
+        if (!_fixateTargetGUID.IsEmpty())
+        {
+            Player* fixated = ObjectAccessor::GetPlayer(*me, _fixateTargetGUID);
+            if (!fixated || !fixated->IsAlive())
+                PickFixateTarget();
+            else if (me->GetVictim() != fixated)
+            {
+                AddThreat(fixated, 1000000.0f);
+                AttackStart(fixated);
+            }
+        }
 
         _events.Update(diff);
 
@@ -582,11 +652,7 @@ struct npc_yorsahj_forgotten_one : public ScriptedAI
             {
                 case EVENT_F_ATTACK:
                     me->SetReactState(REACT_AGGRESSIVE);
-                    if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 0.0f, true))
-                    {
-                        AddThreat(target, 1000000.0f);
-                        AttackStart(target);
-                    }
+                    PickFixateTarget();
                     _events.ScheduleEvent(EVENT_F_PSYCHIC_SLICE, 6s, 20s);
                     break;
                 case EVENT_F_PSYCHIC_SLICE:
@@ -603,6 +669,7 @@ struct npc_yorsahj_forgotten_one : public ScriptedAI
 
 private:
     EventMap _events;
+    ObjectGuid _fixateTargetGUID;
 };
 
 // ---------------------------------------------------------------------------
@@ -625,11 +692,11 @@ struct npc_yorsahj_mana_void : public ScriptedAI
 };
 
 // ---------------------------------------------------------------------------
-// 103628 - Corruption profonde : à 5 stacks, explosion et retrait
+// 103628 - Corruption profonde : à 5 stacks, explosion immédiate et retrait
 // ---------------------------------------------------------------------------
 class spell_yorsahj_deep_corruption : public AuraScript
 {
-    void HandlePeriodic(AuraEffect const* /*aurEff*/)
+    void TriggerIfFull()
     {
         if (GetStackAmount() >= 5)
         {
@@ -638,8 +705,19 @@ class spell_yorsahj_deep_corruption : public AuraScript
         }
     }
 
+    void HandleApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        TriggerIfFull();
+    }
+
+    void HandlePeriodic(AuraEffect const* /*aurEff*/)
+    {
+        TriggerIfFull();
+    }
+
     void Register() override
     {
+        AfterEffectApply.Register(&spell_yorsahj_deep_corruption::HandleApply, EFFECT_0, SPELL_AURA_PERIODIC_DUMMY, AURA_EFFECT_HANDLE_REAL_OR_REAPPLY_MASK);
         OnEffectPeriodic.Register(&spell_yorsahj_deep_corruption::HandlePeriodic, EFFECT_0, SPELL_AURA_PERIODIC_DUMMY);
     }
 };
@@ -663,6 +741,8 @@ class spell_yorsahj_digestive_acid_aoe : public SpellScript
 {
     void FilterTargets(std::list<WorldObject*>& targets)
     {
+        targets.remove_if([](WorldObject* obj) { return !obj->IsPlayer(); });
+
         if (Creature* yorsahj = GetCaster()->FindNearestCreature(BOSS_YORSAHJ_THE_UNSLEEPING, 200.0f))
             if (Unit* tank = yorsahj->GetVictim())
                 targets.remove(tank);
@@ -683,7 +763,31 @@ class spell_yorsahj_digestive_acid_aoe : public SpellScript
     }
 };
 
-// 105530 - Vide de mana : ne touche que les joueurs à mana
+// 105033 - Sang brûlant : dégâts augmentés selon la distance au boss
+class spell_yorsahj_searing_blood : public SpellScript
+{
+    void HandleDamage(SpellEffIndex /*effIndex*/)
+    {
+        Unit* caster = GetCaster();
+        Unit* target = GetHitUnit();
+        if (!caster || !target)
+            return;
+
+        float dist = caster->GetExactDist2d(target);
+        if (dist > 10.0f)
+        {
+            float factor = 1.0f + (dist - 10.0f) * 0.08f;
+            SetHitDamage(int32(GetHitDamage() * factor));
+        }
+    }
+
+    void Register() override
+    {
+        OnEffectHitTarget.Register(&spell_yorsahj_searing_blood::HandleDamage, EFFECT_0, SPELL_EFFECT_SCHOOL_DAMAGE);
+    }
+};
+
+// 105530 - Vide de mana : ne touche que les joueurs utilisant du mana
 class spell_yorsahj_mana_void : public SpellScript
 {
     void FilterTargets(std::list<WorldObject*>& targets)
@@ -691,7 +795,7 @@ class spell_yorsahj_mana_void : public SpellScript
         targets.remove_if([](WorldObject* obj)
         {
             Player* player = obj->ToPlayer();
-            return !player || player->GetPowerType() != POWER_MANA;
+            return !player || player->GetMaxPower(POWER_MANA) <= 0;
         });
     }
 
@@ -737,6 +841,11 @@ struct npc_yorsahj_trash_globule : public ScriptedAI
         NextPoint();
     }
 
+    void JustReachedHome() override
+    {
+        NextPoint();
+    }
+
     void JustEngagedWith(Unit* /*who*/) override
     {
         if (me->GetEntry() == NPC_SHADOWED_GLOBULE_TRASH)
@@ -778,8 +887,10 @@ private:
         _angle -= SHUMA_PATROL_STEP; // sens horaire
         float x = YorsahjCenter.GetPositionX() + SHUMA_PATROL_RADIUS * std::cos(_angle);
         float y = YorsahjCenter.GetPositionY() + SHUMA_PATROL_RADIUS * std::sin(_angle);
+        float z = SHUMA_PATROL_Z;
+        me->UpdateAllowedPositionZ(x, y, z);
         me->SetWalk(true);
-        me->GetMotionMaster()->MovePoint(POINT_PATROL, x, y, SHUMA_PATROL_Z);
+        me->GetMotionMaster()->MovePoint(POINT_PATROL, x, y, z);
     }
 
     EventMap _events;
@@ -798,5 +909,6 @@ void AddSC_boss_yorsahj_the_unsleeping()
     RegisterSpellScript(spell_yorsahj_deep_corruption);
     RegisterSpellScript(spell_yorsahj_deep_corruption_aoe);
     RegisterSpellScript(spell_yorsahj_digestive_acid_aoe);
+    RegisterSpellScript(spell_yorsahj_searing_blood);
     RegisterSpellScript(spell_yorsahj_mana_void);
 }

@@ -551,6 +551,9 @@ class instance_firelands : public InstanceMapScript
                     if (_progression.Bridge == Progression::BridgeState::Waiting)
                     {
                         orb->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+                        // Gossip availability must also clear the separate client-targeting lock.
+                        // WORLD template 54299 carries this bit; preserve every other flags2 bit.
+                        orb->RemoveFlag(UNIT_FIELD_FLAGS_2, UNIT_FLAG2_UNTARGETABLE_BY_CLIENT);
                         orb->SetFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
                     }
                     else
