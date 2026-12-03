@@ -23,6 +23,14 @@
 #include "Log.h"
 #include "TemporarySummon.h"
 #include "shannox_mechanics.h"
+#include "firelands_progression.h"
+#include "DBCStores.h"
+#include "GameObject.h"
+#include "GameObjectModel.h"
+#include "Player.h"
+#include "SpellMgr.h"
+#include "SpellInfo.h"
+#include <cctype>
 #include "Containers.h"
 #include "EventProcessor.h"
 #include "firelands.h"
@@ -105,7 +113,11 @@ enum Events
 {
     EVENT_RESPAWN_MAJORDOMO_STAGHELM = 1,
     EVENT_SHANNOX_PROGRESS,
-    EVENT_SHANNOX_INTRO
+    EVENT_SHANNOX_INTRO,
+    EVENT_PROGRESSION_SYNC,
+    EVENT_BRIDGE_VISUAL,
+    EVENT_BRIDGE_SOUND,
+    EVENT_BRIDGE_COMPLETE
 };
 
 Position const MajordomoStaghelmSpawnPosition   = { 570.2274f, -61.82986f,  90.42272f, 3.1415927f };
@@ -145,21 +157,33 @@ class instance_firelands : public InstanceMapScript
                 if (GetBossState(DATA_MAJORDOMO_STAGHELM) != DONE)
                     instance->SummonCreature(BOSS_MAJORDOMO_STAGHELM, MajordomoStaghelmSpawnPosition);
                 _events.RescheduleEvent(EVENT_SHANNOX_PROGRESS, 500);
+                _events.RescheduleEvent(EVENT_PROGRESSION_SYNC, 1);
             }
 
             void OnPlayerEnter(Player* /*player*/) override
             {
                 _events.RescheduleEvent(EVENT_SHANNOX_PROGRESS, 500);
+                _events.RescheduleEvent(EVENT_PROGRESSION_SYNC, 1);
             }
 
             void ReadSaveDataMore(std::istringstream& data) override
             {
+                // Old SHX2 intro flags may themselves come from a migrated
+                // bare kill counter. Neither is proof of a successful spawn.
+                // Preserve Shannox's own format/intro behavior, but migrate the
+                // gate only from DONE; otherwise observe a real summon. FLP1
+                // retains the reliable appearance latch for subsequent loads.
                 _shannox.Read(data);
+                _progression.Read(data,
+                    GetBossState(DATA_SHANNOX) == DONE,
+                    FirstFiveBossesDone(),
+                    GetBossState(DATA_MAJORDOMO_STAGHELM) == DONE || GetBossState(DATA_RAGNAROS) == DONE);
             }
 
             void WriteSaveDataMore(std::ostringstream& data) override
             {
                 _shannox.Write(data);
+                _progression.Write(data);
             }
 
             Creature* GetShannoxHornSpeaker()
@@ -215,14 +239,19 @@ class instance_firelands : public InstanceMapScript
                     return;
                 if (Creature* shannox = instance->GetCreature(_shannoxGUID))
                 {
-                    if (!_shannox.IntroPlayed && shannox->IsAlive())
-                        _events.RescheduleEvent(EVENT_SHANNOX_INTRO, 1500);
+                    if (shannox->IsAlive())
+                    {
+                        UnlockBalerocGate();
+                        if (!_shannox.IntroPlayed)
+                            _events.RescheduleEvent(EVENT_SHANNOX_INTRO, 1500);
+                    }
                     return;
                 }
 
                 if (Creature* shannox = instance->SummonCreature(BOSS_SHANNOX, ShannoxSpawnPosition))
                 {
                     _shannoxGUID = shannox->GetGUID();
+                    UnlockBalerocGate();
                     if (!_shannox.IntroPlayed)
                         _events.RescheduleEvent(EVENT_SHANNOX_INTRO, 1500);
                 }
@@ -270,6 +299,10 @@ class instance_firelands : public InstanceMapScript
 
             void OnCreatureRemove(Creature* creature) override
             {
+                if (creature->GetGUID() == _orbGUID)
+                    _orbGUID.Clear();
+                if (creature->GetGUID() == _bridgeStalkerGUID)
+                    _bridgeStalkerGUID.Clear();
                 if (creature->GetEntry() == BOSS_SHANNOX)
                 {
                     // A rejected duplicate must not erase the real boss GUID.
@@ -307,6 +340,15 @@ class instance_firelands : public InstanceMapScript
                 if (creature->GetEntry() == Shannox::ControllerEntry)
                     _shannoxControllerGUID = creature->GetGUID();
                 InstanceScript::OnCreatureCreate(creature);
+                if (creature->GetEntry() == Progression::OrbEntry && creature->GetSpawnId() == Progression::OrbSpawn &&
+                    (_orbGUID.IsEmpty() || !instance->GetCreature(_orbGUID)))
+                    _orbGUID = creature->GetGUID();
+                if (creature->GetEntry() == Progression::StalkerEntry && creature->GetSpawnId() == Progression::StalkerSpawn &&
+                    Progression::Near(creature->GetPositionX(), creature->GetPositionY(), creature->GetPositionZ(),
+                        Progression::StalkerX, Progression::StalkerY, Progression::StalkerZ) &&
+                    (_bridgeStalkerGUID.IsEmpty() || !instance->GetCreature(_bridgeStalkerGUID)))
+                    _bridgeStalkerGUID = creature->GetGUID();
+                _events.RescheduleEvent(EVENT_PROGRESSION_SYNC, 1);
 
                 switch (creature->GetEntry())
                 {
@@ -337,6 +379,261 @@ class instance_firelands : public InstanceMapScript
                 }
             }
 
+            bool FirstFiveBossesDone() const
+            {
+                static_assert(DONE == 3, "Progression save contract requires DONE == 3");
+                return Progression::FirstFiveDone({ uint32(GetBossState(DATA_BETHTILAC)),
+                    uint32(GetBossState(DATA_LORD_RHYOLITH)), uint32(GetBossState(DATA_SHANNOX)),
+                    uint32(GetBossState(DATA_ALYSRAZOR)), uint32(GetBossState(DATA_BALEROC)) });
+            }
+
+            void UnlockBalerocGate()
+            {
+                if (_progression.UnlockGate())
+                {
+                    SaveToDB();
+                    _events.RescheduleEvent(EVENT_PROGRESSION_SYNC, 1);
+                }
+            }
+
+            void OnGameObjectCreate(GameObject* go) override
+            {
+                InstanceScript::OnGameObjectCreate(go);
+                if (go->GetEntry() == Progression::GateEntry && go->GetSpawnId() == Progression::GateSpawn &&
+                    (_gateGUID.IsEmpty() || !instance->GetGameObject(_gateGUID)))
+                {
+                    _gateGUID = go->GetGUID();
+                    go->SetGoState(_progression.GateOpen ? GO_STATE_ACTIVE : GO_STATE_READY);
+                }
+                if (go->GetEntry() == Progression::BridgeEntry && go->GetSpawnId() == Progression::BridgeSpawn &&
+                    (_bridgeGUID.IsEmpty() || !instance->GetGameObject(_bridgeGUID)))
+                    _bridgeGUID = go->GetGUID();
+                if (go->GetEntry() == Progression::BarrierEntry && go->GetSpawnId() == Progression::BarrierSpawn &&
+                    Progression::Near(go->GetPositionX(), go->GetPositionY(), go->GetPositionZ(),
+                        Progression::BarrierX, Progression::BarrierY, Progression::BarrierZ) &&
+                    (_barrierGUID.IsEmpty() || !instance->GetGameObject(_barrierGUID)))
+                {
+                    _barrierGUID = go->GetGUID();
+                    // Fail closed until the complete bridge model is installed.
+                    go->SetGoState(GO_STATE_READY);
+                }
+                // AddToWorld calls this BEFORE insertion and then sets collision.
+                // Rebuild the model only once the GO really is in world.
+                _events.RescheduleEvent(EVENT_PROGRESSION_SYNC, 1);
+            }
+
+            void OnGameObjectRemove(GameObject* go) override
+            {
+                if (go->GetGUID() == _gateGUID)
+                    _gateGUID.Clear();
+                if (go->GetGUID() == _bridgeGUID)
+                    _bridgeGUID.Clear();
+                if (go->GetGUID() == _barrierGUID)
+                    _barrierGUID.Clear();
+                InstanceScript::OnGameObjectRemove(go);
+            }
+
+            bool BridgeClientDataValid() const
+            {
+                // This fork's DBCfmt uses i (not n) for the ID and skips the
+                // actual WMO columns: LookupEntry(118)->State2WMO is unsafe.
+                // Find the stored ID, then validate the explicit display/model
+                // pairs used ONLY by this bridge. Do not change the global DBC
+                // decoder and all other destructible objects in this pack.
+                bool hasDestructibleRow = false;
+                for (uint32 index = 0; index < sDestructibleModelDataStore.GetNumRows(); ++index)
+                    if (DestructibleModelDataEntry const* row = sDestructibleModelDataStore.LookupEntry(index))
+                        if (row->ID == Progression::DestructibleData)
+                        {
+                            hasDestructibleRow = true;
+                            break;
+                        }
+                auto modelMatches = [](uint32 display, char const* expected)
+                {
+                    GameObjectDisplayInfoEntry const* info = sGameObjectDisplayInfoStore.LookupEntry(display);
+                    if (!info || !info->ModelName)
+                        return false;
+                    std::string name(info->ModelName);
+                    std::transform(name.begin(), name.end(), name.begin(),
+                        [](unsigned char c) { return char(std::tolower(c)); });
+                    std::size_t separator = name.find_last_of("/\\");
+                    if (separator != std::string::npos)
+                        name.erase(0, separator + 1);
+                    return name == expected;
+                };
+                // Raw DestructibleModelData state columns can additionally be
+                // checked offline with tools/check_bridge_dbc.py. The server's
+                // lossy DBC store cannot prove those columns at runtime.
+                return hasDestructibleRow &&
+                    modelMatches(Progression::AnimatedDisplay, "firelands_mainbridge.wmo") &&
+                    modelMatches(Progression::EmptyDisplay, "firelands_mainbridge_empty.wmo") &&
+                    modelMatches(Progression::CompleteDisplay, "firelands_mainbridge_complete.wmo");
+            }
+
+            bool BridgeReady() const
+            {
+                if (_progression.Bridge != Progression::BridgeState::Waiting || !FirstFiveBossesDone() || IsEncounterInProgress() ||
+                    !BridgeClientDataValid() || !sCinematicSequencesStore.LookupEntry(Progression::Cinematic) ||
+                    !sSoundEntriesStore.LookupEntry(Progression::FirstSound) || !sSoundEntriesStore.LookupEntry(Progression::SecondSound) ||
+                    !sSpellMgr->GetSpellInfo(Progression::VisualSpell) || !sSpellMgr->GetSpellInfo(Progression::VisualSpell2))
+                    return false;
+
+                Creature* orb = instance->GetCreature(_orbGUID);
+                Creature* stalker = instance->GetCreature(_bridgeStalkerGUID);
+                GameObject* bridge = instance->GetGameObject(_bridgeGUID);
+                GameObject* barrier = instance->GetGameObject(_barrierGUID);
+                return orb && stalker && bridge && barrier && orb->IsInWorld() && stalker->IsInWorld() &&
+                    bridge->IsInWorld() && barrier->IsInWorld() && orb->IsAlive() && stalker->IsAlive() &&
+                    orb->IsAIEnabled() && orb->AI()->GetData(Progression::DataRevision) == Progression::Revision &&
+                    bridge->GetGoType() == GAMEOBJECT_TYPE_DESTRUCTIBLE_BUILDING &&
+                    bridge->GetGOInfo()->building.destructibleData == Progression::DestructibleData &&
+                    bridge->GetAIName().empty() && !bridge->GetScriptId() && bridge->m_model && barrier->m_model &&
+                    orb->IsInPhase(stalker) && orb->IsInPhase(bridge) && orb->IsInPhase(barrier);
+            }
+
+            bool ApplyBridgeModel(bool complete)
+            {
+                GameObject* bridge = instance->GetGameObject(_bridgeGUID);
+                if (!bridge || !bridge->IsInWorld() || !BridgeClientDataValid() ||
+                    bridge->GetGoType() != GAMEOBJECT_TYPE_DESTRUCTIBLE_BUILDING ||
+                    bridge->GetGOInfo()->building.destructibleData != Progression::DestructibleData ||
+                    !bridge->GetAIName().empty() || bridge->GetScriptId())
+                    return false;
+
+                uint32 display = complete ? Progression::CompleteDisplay : Progression::EmptyDisplay;
+                if (bridge->GetGoState() != GO_STATE_READY)
+                    bridge->SetGoState(GO_STATE_READY);
+                if (bridge->GetDisplayId() != display || !bridge->m_model)
+                    bridge->SetDisplayId(display); // Also replaces the server's WMO collision model.
+                uint32 flags = bridge->GetUInt32Value(GAMEOBJECT_FLAGS) &
+                    ~(uint32(GO_FLAG_DAMAGED) | uint32(GO_FLAG_DESTROYED) | Progression::BridgeFinalFlag);
+                flags |= complete ? uint32(GO_FLAG_DESTROYED) | Progression::BridgeFinalFlag : uint32(GO_FLAG_DAMAGED);
+                bridge->SetUInt32Value(GAMEOBJECT_FLAGS, flags);
+                bridge->SetGoAnimProgress(255);
+                // A completed bridge is a WALKABLE object, even though the native
+                // cinematic calls its final destructible state "destroyed".
+                // Generic SetDestructibleState(DESTROYED) selects the empty WMO
+                // in this core and disables collision: do not use it here.
+                bridge->EnableCollision(complete);
+                return bridge->m_model && (!complete || bridge->m_model->isCollisionEnabled());
+            }
+
+            void SyncProgression()
+            {
+                // OnCreatureCreate precedes insertion. This also covers an
+                // accepted summon created outside TrySummonShannox, never a
+                // failed/rejected duplicate or a mere trash threshold.
+                if (!_progression.GateOpen)
+                    if (Creature* shannox = instance->GetCreature(_shannoxGUID))
+                        if (shannox->IsInWorld() && shannox->IsAlive() && shannox->IsSummon())
+                            UnlockBalerocGate();
+                if (GameObject* gate = instance->GetGameObject(_gateGUID))
+                    gate->SetGoState(_progression.GateOpen ? GO_STATE_ACTIVE : GO_STATE_READY);
+
+                bool complete = _progression.Bridge == Progression::BridgeState::Complete && FirstFiveBossesDone();
+                // Azimov : pendant les 22 s de formation, laisser le pont a la cinematique
+                // (ne pas le remettre de force en modele vide chaque seconde).
+                bool forming = _progression.Bridge == Progression::BridgeState::Forming;
+                bool modelReady = !forming && ApplyBridgeModel(complete);
+                if (GameObject* barrier = instance->GetGameObject(_barrierGUID))
+                    barrier->SetGoState(complete && modelReady ? GO_STATE_ACTIVE : GO_STATE_READY);
+                if (complete && !modelReady && !_bridgeFaultLogged && instance->GetGameObject(_bridgeGUID))
+                {
+                    TC_LOG_ERROR("scripts", "[FL PROG RC1] Bridge restore blocked: verify DBC 118 / displays 10628,10630,10734 and extracted WMO/vmaps. Barrier kept closed.");
+                    _bridgeFaultLogged = true;
+                }
+                if (modelReady)
+                    _bridgeFaultLogged = false;
+                if (Creature* orb = instance->GetCreature(_orbGUID))
+                {
+                    orb->SetReactState(REACT_PASSIVE);
+                    orb->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE);
+                    if (_progression.Bridge == Progression::BridgeState::Waiting)
+                    {
+                        orb->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+                        orb->SetFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
+                    }
+                    else
+                    {
+                        orb->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
+                        orb->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+                    }
+                }
+            }
+
+            void ReleaseBridgeActivity()
+            {
+                if (!_bridgeActivityPinned)
+                    return;
+                if (GameObject* bridge = instance->GetGameObject(_bridgeGUID))
+                    bridge->setActive(_bridgeWasActive);
+                if (Creature* stalker = instance->GetCreature(_bridgeStalkerGUID))
+                {
+                    stalker->RemoveAurasDueToSpell(Progression::VisualSpell);
+                    stalker->setActive(_stalkerWasActive);
+                }
+                _bridgeActivityPinned = false;
+            }
+
+            void CancelBridge()
+            {
+                _events.CancelEvent(EVENT_BRIDGE_VISUAL);
+                _events.CancelEvent(EVENT_BRIDGE_SOUND);
+                _events.CancelEvent(EVENT_BRIDGE_COMPLETE);
+                ReleaseBridgeActivity();
+                _progression.Cancel();
+                SaveToDB();
+                SyncProgression();
+            }
+
+            void BeginBridge()
+            {
+                if (!BridgeReady())
+                {
+                    TC_LOG_ERROR("scripts", "[FL PROG RC1] PRECHECK FAIL: five bosses DONE, no encounter, idle state, loaded same-phase orb/stalker/bridge/barrier, orb binding, DBC/spells/sounds and SQL bridge AI are required. Nothing activated.");
+                    return;
+                }
+                Creature* orb = instance->GetCreature(_orbGUID);
+                Creature* stalker = instance->GetCreature(_bridgeStalkerGUID);
+                GameObject* bridge = instance->GetGameObject(_bridgeGUID);
+                if (!_progression.Begin(FirstFiveBossesDone()))
+                    return;
+                // Latch and save before any client effects: a second click cannot
+                // restart the timer, and disconnecting the clicker cannot strand it.
+                SaveToDB();
+                _bridgeWasActive = bridge->isActiveObject();
+                _stalkerWasActive = stalker->isActiveObject();
+                _bridgeActivityPinned = true;
+                bridge->setActive(true);
+                stalker->setActive(true);
+                SyncProgression();
+                for (auto const& ref : instance->GetPlayers())
+                    if (Player* player = ref.GetSource())
+                        if (player->IsAlive() && player->IsInPhase(orb) && player->IsWithinDistInMap(orb, 50.f))
+                            player->SendCinematicStart(Progression::Cinematic);
+                _events.ScheduleEvent(EVENT_BRIDGE_VISUAL, Progression::VisualTime);
+                _events.ScheduleEvent(EVENT_BRIDGE_SOUND, Progression::SecondSoundTime);
+                _events.ScheduleEvent(EVENT_BRIDGE_COMPLETE, Progression::FormingTime);
+                TC_LOG_INFO("scripts", "[FL PROG RC1] PRECHECK OK: bridge cinematic started; crossing remains blocked until completion.");
+            }
+
+            void CompleteBridge()
+            {
+                if (_progression.Bridge != Progression::BridgeState::Forming)
+                    return;
+                if (!FirstFiveBossesDone() || !ApplyBridgeModel(true))
+                {
+                    TC_LOG_ERROR("scripts", "[FL PROG RC1] Bridge completion failed: bosses or complete WMO/collision model unavailable. Activation cancelled, barrier closed; orb can be retried.");
+                    CancelBridge();
+                    return;
+                }
+                _progression.Finish();
+                SaveToDB();
+                ReleaseBridgeActivity();
+                SyncProgression();
+                TC_LOG_INFO("scripts", "[FL PROG RC1] Bridge complete: display 10734, server model/collision enabled, only the Sulfuron barrier opened; state saved.");
+            }
+
             void OnUnitDeath(Unit* unit) override
             {
                 if (!unit->IsCreature())
@@ -360,6 +657,12 @@ class instance_firelands : public InstanceMapScript
             {
                 if (!InstanceScript::SetBossState(type, state))
                     return false;
+
+                if (type == DATA_SHANNOX && state == DONE)
+                    UnlockBalerocGate();
+                if (!FirstFiveBossesDone() && _progression.Bridge != Progression::BridgeState::Waiting)
+                    CancelBridge();
+                _events.RescheduleEvent(EVENT_PROGRESSION_SYNC, 1);
 
                 switch (type)
                 {
@@ -414,6 +717,28 @@ class instance_firelands : public InstanceMapScript
                                     _events.RescheduleEvent(EVENT_SHANNOX_PROGRESS, 5000);
                             }
                             break;
+                        case EVENT_PROGRESSION_SYNC:
+                            SyncProgression();
+                            _events.RescheduleEvent(EVENT_PROGRESSION_SYNC, 1000);
+                            break;
+                        case EVENT_BRIDGE_VISUAL:
+                            if (_progression.Bridge == Progression::BridgeState::Forming)
+                                if (Creature* stalker = instance->GetCreature(_bridgeStalkerGUID))
+                                {
+                                    stalker->PlayDistanceSound(Progression::FirstSound);
+                                    // Do not cast 101034: its legacy DB script would duplicate
+                                    // these sounds and the visual spell.
+                                    stalker->CastSpell(stalker, Progression::VisualSpell, true);
+                                }
+                            break;
+                        case EVENT_BRIDGE_SOUND:
+                            if (_progression.Bridge == Progression::BridgeState::Forming)
+                                if (Creature* stalker = instance->GetCreature(_bridgeStalkerGUID))
+                                    stalker->PlayDistanceSound(Progression::SecondSound);
+                            break;
+                        case EVENT_BRIDGE_COMPLETE:
+                            CompleteBridge();
+                            break;
                         case EVENT_RESPAWN_MAJORDOMO_STAGHELM:
                             instance->SummonCreature(BOSS_MAJORDOMO_STAGHELM, MajordomoStaghelmRespawnPosition);
                             break;
@@ -427,6 +752,14 @@ class instance_firelands : public InstanceMapScript
             {
                 switch (type)
                 {
+                    case Progression::DataRevision:
+                        return Progression::Revision;
+                    case Progression::DataReady:
+                        return BridgeReady();
+                    case Progression::DataBridgeState:
+                        return uint32(_progression.Bridge);
+                    case Progression::DataGateOpen:
+                        return _progression.GateOpen;
                     case DATA_FIRST_RAGNAROS_SPAWN:
                         return uint8(_firstRagnarosSpawn);
                     case DATA_SHANNOX_TRASH_KILLED:
@@ -440,6 +773,20 @@ class instance_firelands : public InstanceMapScript
             {
                 switch (type)
                 {
+                    case Progression::DataPrepare:
+                        if (value == 1 && FirstFiveBossesDone())
+                        {
+                            instance->LoadGrid(Progression::BridgeX, Progression::BridgeY);
+                            instance->LoadGrid(Progression::BarrierX, Progression::BarrierY);
+                            SyncProgression();
+                            if (_progression.Bridge == Progression::BridgeState::Waiting && !IsEncounterInProgress() && !BridgeReady())
+                                TC_LOG_ERROR("scripts", "[FL PROG RC1] PRECHECK FAIL after grid load: inspect orb binding, bridge AI (must be empty), same-phase stalker/barrier, DBC 118 and displays 10628/10630/10734, cinematic 197, spells 101035/101036, sounds 25338/25339 and vmaps. No activation.");
+                        }
+                        break;
+                    case Progression::DataBegin:
+                        if (value == 1)
+                            BeginBridge();
+                        break;
                     case DATA_FIRST_RAGNAROS_SPAWN:
                         _firstRagnarosSpawn = value != 0;
                         break;
@@ -463,6 +810,8 @@ class instance_firelands : public InstanceMapScript
             {
                 switch (type)
                 {
+                    case Progression::DataOrbGuid:
+                        return _orbGUID;
                     case DATA_RANDOM_SPLITTING_BLOW_GUID:
                         return Trinity::Containers::SelectRandomContainerElement(_splittingBlowGUIDs);
                     default:
@@ -471,6 +820,16 @@ class instance_firelands : public InstanceMapScript
             }
 
         private:
+            Progression::State _progression;
+            ObjectGuid _gateGUID;
+            ObjectGuid _bridgeGUID;
+            ObjectGuid _barrierGUID;
+            ObjectGuid _orbGUID;
+            ObjectGuid _bridgeStalkerGUID;
+            bool _bridgeActivityPinned = false;
+            bool _bridgeWasActive = false;
+            bool _stalkerWasActive = false;
+            bool _bridgeFaultLogged = false;
             bool _firstRagnarosSpawn;
             Shannox::UnlockState _shannox;
             ObjectGuid _shannoxGUID;

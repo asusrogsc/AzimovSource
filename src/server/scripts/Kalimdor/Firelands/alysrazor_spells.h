@@ -169,7 +169,7 @@ class spell_alys_combat_feather_cleanup : public AuraScript
     {
         Player* p = GetTarget() ? GetTarget()->ToPlayer() : nullptr;
         if (!p || p->GetMapId() != 720) return;
-        for (uint32 id : {98762u,98769u,98768u,98767u,98765u,99771u,98770u,98761u,98764u,98766u,uint32(FeatherBar)})
+        for (uint32 id : {98762u,98769u,98768u,98767u,98765u,98771u,98770u,98761u,98764u,98766u,uint32(FeatherBar)})
             p->RemoveAurasDueToSpell(id);
         p->SetPower(POWER_ALTERNATE_POWER,0);
     }

@@ -124,7 +124,7 @@ inline uint32 ClassFeather(uint8 classId)
     {
         case CLASS_WARRIOR: return 98762; case CLASS_PALADIN: return 98769;
         case CLASS_HUNTER: return 98768; case CLASS_ROGUE: return 98767;
-        case CLASS_PRIEST: return 98765; case CLASS_DEATH_KNIGHT: return 99771;
+        case CLASS_PRIEST: return 98765; case CLASS_DEATH_KNIGHT: return 98771;
         case CLASS_SHAMAN: return 98770; case CLASS_MAGE: return 98761;
         case CLASS_WARLOCK: return 98764; case CLASS_DRUID: return 98766;
         default: return 0;
@@ -136,7 +136,7 @@ inline void ClearFeathers(Player* p, bool safeFall)
     if (!wasFlying && !p->HasAura(FeatherBuff) && !p->HasAura(FeatherBar)
         && (!ClassFeather(p->getClass()) || !p->HasAura(ClassFeather(p->getClass())))) return;
     for (uint32 id : {uint32(WingsLaunch),uint32(Wings),uint32(FeatherBuff),uint32(FeatherBar),
-        98762u,98769u,98768u,98767u,98765u,99771u,98770u,98761u,98764u,98766u})
+        98762u,98769u,98768u,98767u,98765u,98771u,98770u,98761u,98764u,98766u})
         p->RemoveAurasDueToSpell(id);
     p->SetPower(POWER_ALTERNATE_POWER, 0);
     // Bounded transition safety, not permanent flight, GM flags or a teleport.
@@ -414,7 +414,7 @@ struct boss_alysrazor_combat : public BossAI
             uint32(FeatherBuff),uint32(FeatherBar),uint32(Wings),uint32(WingsLaunch),uint32(PowerVisual),uint32(PowerBuff),
             uint32(Razor),uint32(CloudVisual),uint32(Burnout),uint32(Spark),uint32(Ignited),uint32(Ignition),uint32(FullPower),
             uint32(ZeroRegen),99433u,99565u,99923u,99550u,99924u,99734u,99199u,
-            98762u,98769u,98768u,98767u,98765u,99771u,98770u,98761u,98764u,98766u,uint32(BrushfireCast),uint32(BrushfireVisual),uint32(Fieroblast),uint32(FireItUp),
+            98762u,98769u,98768u,98767u,98765u,98771u,98770u,98761u,98764u,98766u,uint32(BrushfireCast),uint32(BrushfireVisual),uint32(Fieroblast),uint32(FireItUp),
             uint32(Imprinted),uint32(Satiated),uint32(Hungry),uint32(Tantrum),uint32(GushingWound),uint32(LavaSpew),
             uint32(EggExplosion),uint32(VortexVisual),uint32(TornadoVisual),uint32(HarshWinds),uint32(BlazingShield),
             uint32(Cataclysm),uint32(MeteorImpact),uint32(MeteorVisual),uint32(BoulderVisual),uint32(VolcanicFire),uint32(Berserk),uint32(FallSafety)})
