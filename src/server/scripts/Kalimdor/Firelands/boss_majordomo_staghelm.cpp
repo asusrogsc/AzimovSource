@@ -82,6 +82,12 @@ enum Actions
     ACTION_DRUID_OF_THE_FLAME_DIED  = 3
 };
 
+// Internal AI query, not an instance-save key or a new spell binding.
+enum CombatData
+{
+    DATA_SEED_EXPLOSIONS_ENABLED = 100
+};
+
 enum Phases
 {
     PHASE_INTRO     = 1,
@@ -323,9 +329,26 @@ struct boss_majordomo_staghelm : public BossAI
         DoCastSelf(SPELL_ZERO_ENERGY_ZERO_REGEN);
     }
 
+    void Reset() override
+    {
+        // Close the damage gate before the native reset can remove anything.
+        // Keep the native reset semantics; do not invoke/reset the raid here.
+        _seedExplosionsEnabled = false;
+        _firstTransformation = true;
+        _splitPlayersTicks = 0;
+        _clusteredPlayersTicks = 0;
+        _currentForm = Forms::Druid;
+        _appliedSeeds = 0;
+        _formSwitchCount = 0;
+        BossAI::Reset();
+    }
+
     void JustEngagedWith(Unit* who) override
     {
         BossAI::JustEngagedWith(who);
+        _seedExplosionsEnabled = instance->GetBossState(DATA_MAJORDOMO_STAGHELM) == IN_PROGRESS;
+        if (!_seedExplosionsEnabled)
+            return; // Preserve a sequence-break evade refused by the native AI.
 
         DoCastSelf(SPELL_ZERO_ENERGY_ZERO_REGEN);
         DoCastSelf(SPELL_FORM_CONTROLLER);
@@ -338,20 +361,29 @@ struct boss_majordomo_staghelm : public BossAI
 
     void EnterEvadeMode(EvadeReason why) override
     {
+        _seedExplosionsEnabled = false;
         BossAI::EnterEvadeMode(why);
         summons.DespawnAll();
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         instance->SetBossState(DATA_MAJORDOMO_STAGHELM, FAIL);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_SEARING_SEEDS);
+        me->RemoveAllDynObjects();
         me->DespawnOrUnsummon();
     }
 
     void JustDied(Unit* killer) override
     {
+        _seedExplosionsEnabled = false;
         BossAI::JustDied(killer);
         me->RemoveAllDynObjects();
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_SEARING_SEEDS);
         Talk(SAY_DEATH);
+    }
+
+    uint32 GetData(uint32 type) const override
+    {
+        return type == DATA_SEED_EXPLOSIONS_ENABLED && _seedExplosionsEnabled ? 1u : 0u;
     }
 
     void KilledUnit(Unit* victim) override
@@ -456,6 +488,10 @@ struct boss_majordomo_staghelm : public BossAI
                 return;
             }
 
+            // The animal form entered after the human cast completes belongs
+            // to that intermission. Counting it again advances specials to
+            // forms3,5,7... instead of forms3,6,9... . The opening form still counts.
+            bool const resumingAfterIntermission = !_firstTransformation && _currentForm == Forms::Druid;
             bool useScorpionForm = _clusteredPlayersTicks > _splitPlayersTicks;
             Talk(useScorpionForm ? SAY_SCORPION_FORM : SAY_CAT_FORM);
             Talk(useScorpionForm ? SAY_ANNOUNCE_SCORPION_FORM : SAY_ANNOUNCE_CAT_FORM);
@@ -469,7 +505,8 @@ struct boss_majordomo_staghelm : public BossAI
             me->RemoveAurasDueToSpell(SPELL_ADRENALINE);
             events.RescheduleEvent(EVENT_FORM_ABILITY, 400ms, 0, PHASE_COMBAT);
             _currentForm = useScorpionForm ? Forms::Scorpion : Forms::Cat;
-            ++_formSwitchCount;
+            if (!resumingAfterIntermission)
+                ++_formSwitchCount;
         }
     }
 
@@ -561,6 +598,7 @@ private:
     Forms _currentForm;
     uint8 _appliedSeeds;
     uint8 _formSwitchCount;
+    bool _seedExplosionsEnabled = false;
     bool _trashIntroStarted = false;
     bool _introArrived = false;
     uint32 _trashCheckTimer = 1000;
@@ -743,14 +781,51 @@ class spell_majordomo_staghelm_searing_seeds_AuraScript : public AuraScript
 
     void HandleRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
     {
-        if (GetTargetApplication()->GetRemoveMode().HasFlag(AuraRemoveFlags::Expired))
-            GetTarget()->CastSpell(nullptr, SPELL_SEARING_SEED, true);
+        if (_exploded)
+            return;
+
+        Unit* target = GetTarget();
+        Unit* caster = GetCaster();
+        Creature* boss = caster ? caster->ToCreature() : nullptr;
+        if (!target->IsPlayer() || !target->IsInWorld() || target->IsDuringRemoveFromWorld()
+            || !boss || boss->GetEntry() != BOSS_MAJORDOMO_STAGHELM || boss->GetMapId() != 720
+            || !boss->IsInWorld() || boss->IsDuringRemoveFromWorld() || !boss->IsAlive()
+            || boss->GetMap() != target->GetMap() || boss->HasUnitState(UNIT_STATE_EVADE)
+            || !boss->IsAIEnabled() || !boss->AI()->GetData(DATA_SEED_EXPLOSIONS_ENABLED))
+            return;
+
+        InstanceScript* instance = boss->GetInstanceScript();
+        if (!instance || instance->GetBossState(DATA_MAJORDOMO_STAGHELM) != IN_PROGRESS)
+            return;
+
+        auto const removeMode = GetTargetApplication()->GetRemoveMode();
+        bool const detonate = removeMode.HasFlag(AuraRemoveFlags::Expired)
+            || removeMode.HasFlag(AuraRemoveFlags::ByDeath)
+            || removeMode.HasFlag(AuraRemoveFlags::ByEnemySpell)
+            || removeMode.HasFlag(AuraRemoveFlags::ByCancel)
+            || (removeMode.HasFlag(AuraRemoveFlags::ByDefault)
+                && target->IsImmunedToSpell(GetSpellInfo(), boss, true));
+        // Default removal is also used for cleanup/replacement. Accept it only
+        // with a matching purge-capable immunity, installed before the native
+        // immunity handler removes the aura. Never explode on arbitrary cleanup.
+        if (!detonate)
+            return;
+
+        _exploded = true;
+        // Deliberately use triggered=true WITHOUT an AuraEffect argument.
+        // This core allows a dead caster only for a triggered spell without
+        // m_triggeredByAuraSpell. Keep the seeded player's location/faction and
+        // native damage/difficulty data; do not resurrect or move the player.
+        target->CastSpell(nullptr, SPELL_SEARING_SEED, true);
     }
 
     void Register() override
     {
         AfterEffectRemove.Register(&spell_majordomo_staghelm_searing_seeds_AuraScript::HandleRemove, EFFECT_0, SPELL_AURA_PERIODIC_DUMMY, AURA_EFFECT_HANDLE_REAL);
     }
+
+private:
+    bool _exploded = false;
 };
 
 class spell_majordomo_staghelm_concentration : public AuraScript
@@ -839,7 +914,8 @@ class spell_majordomo_staghelm_burning_orbs : public SpellScript
         if (!caster)
             return;
 
-        for (uint8 i = 0; i < 5; ++i)
+        uint8 const orbCount = caster->GetMap()->Is25ManRaid() ? 5 : 2;
+        for (uint8 i = 0; i < orbCount; ++i)
             caster->CastSpell(nullptr, SPELL_BURNING_ORBS_SUMMON);
     }
 
