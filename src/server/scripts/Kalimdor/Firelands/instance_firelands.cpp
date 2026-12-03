@@ -67,6 +67,29 @@ ObjectData const gameObjectData[] =
     { 0,                        0                       } // END
 };
 
+// Confirmed by the user's two Sulfuron Keep screenshots. Do NOT control every
+// 208873: only these existing DB spawns may join Majordomo's passage doors.
+uint32 constexpr RagnarosAccessFirewallEntry = 208873;
+
+bool IsRagnarosAccessFirewall(GameObject const* go)
+{
+    if (go->GetEntry() != RagnarosAccessFirewallEntry)
+        return false;
+    uint32 const spawn = go->GetSpawnId();
+    if (spawn != 200163 && spawn != 200169)
+        return false;
+
+    float const dx = go->GetPositionX() - (spawn == 200163 ? 690.820007f : 791.586975f);
+    float const dy = go->GetPositionY() - (spawn == 200163 ? -60.050400f : -59.375000f);
+    float const dz = go->GetPositionZ() - 86.310997f;
+    bool const valid = go->GetMapId() == 720 && dx * dx + dy * dy + dz * dz <= 4.0f
+        && go->GetGoType() == GAMEOBJECT_TYPE_DOOR && go->GetAIName().empty() && go->GetScriptId() == 0;
+    if (!valid)
+        TC_LOG_ERROR("scripts", "[RAGNAROS ACCES RC1] Fire wall spawn %u not registered: unexpected map/position/type/AI (map=%u type=%u AI=%s script=%u). Object left untouched.",
+            spawn, go->GetMapId(), uint32(go->GetGoType()), go->GetAIName().c_str(), go->GetScriptId());
+    return valid;
+}
+
 DoorData const doorData[] =
 {
     // Azimov : le pont 209255 n'est pas une porte, il reste dans son etat de spawn (sniff : 1 = present)
@@ -74,6 +97,7 @@ DoorData const doorData[] =
     { GO_BETH_TILAC_DOOR,       DATA_BETHTILAC,             DOOR_TYPE_ROOM      },
     //{GO_BALEROC_FIREWALL,      DATA_BALEROC,               DOOR_TYPE_ROOM      },
     { GO_MAJORDOMO_FIREWALL,    DATA_MAJORDOMO_STAGHELM,    DOOR_TYPE_PASSAGE   },
+    { RagnarosAccessFirewallEntry, DATA_MAJORDOMO_STAGHELM, DOOR_TYPE_PASSAGE   }, // GUID-filtered in OnGameObjectCreate
     { GO_RAGNAROS_DOOR,         DATA_RAGNAROS,              DOOR_TYPE_ROOM      },
     { 0,                        0,                          DOOR_TYPE_ROOM      }, //END
 };
@@ -398,7 +422,20 @@ class instance_firelands : public InstanceMapScript
 
             void OnGameObjectCreate(GameObject* go) override
             {
-                InstanceScript::OnGameObjectCreate(go);
+                if (go->GetEntry() == RagnarosAccessFirewallEntry)
+                {
+                    // Keep native object bookkeeping, but register passage-door
+                    // behavior only for the two confirmed Sulfuron spawn IDs.
+                    AddObject(go, true);
+                    if (IsRagnarosAccessFirewall(go))
+                    {
+                        AddDoor(go, true);
+                        TC_LOG_INFO("scripts", "[RAGNAROS ACCES RC1] Instance %u fire wall spawn %u registered: Majordomo=%u, GO state=%u.",
+                            instance->GetInstanceId(), go->GetSpawnId(), uint32(GetBossState(DATA_MAJORDOMO_STAGHELM)), uint32(go->GetGoState()));
+                    }
+                }
+                else
+                    InstanceScript::OnGameObjectCreate(go);
                 if (go->GetEntry() == Progression::GateEntry && go->GetSpawnId() == Progression::GateSpawn &&
                     (_gateGUID.IsEmpty() || !instance->GetGameObject(_gateGUID)))
                 {
@@ -676,6 +713,8 @@ class instance_firelands : public InstanceMapScript
                                     majordomo->AI()->DoAction(ACTION_BALEROC_DIED);
                         break;
                     case DATA_MAJORDOMO_STAGHELM:
+                        if (state == DONE)
+                            TC_LOG_INFO("scripts", "[RAGNAROS ACCES RC1] Instance %u: Majordomo DONE recorded; registered access walls follow this state, including future grid loads.", instance->GetInstanceId());
                         if (state == FAIL)
                             _events.ScheduleEvent(EVENT_RESPAWN_MAJORDOMO_STAGHELM, 30s);
                         break;
