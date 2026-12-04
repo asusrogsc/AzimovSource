@@ -36,6 +36,10 @@
 
 #include "boost/container/flat_set.hpp"
 
+#include <algorithm>
+#include <cmath>
+#include <unordered_set>
+
 namespace Firelands::RagnarosFirelands
 {
 enum Spells
@@ -353,6 +357,16 @@ enum Misc
     INVALID_DREADFLAME_POSITION_INFO_INDEX = 1000
 };
 
+// RAGNAROS_BOSS_RC1: resolve the loaded spell family, not hard-coded public DBC IDs.
+static std::unordered_set<uint32> RagnarosSpellFamily(uint32 baseSpellId)
+{
+    std::unordered_set<uint32> ids = { baseSpellId };
+    for (uint8 difficulty = 0; difficulty < MAX_DIFFICULTY; ++difficulty)
+        if (uint32 spellId = sSpellMgr->GetSpellIdForDifficulty(baseSpellId, Difficulty(difficulty)))
+            ids.insert(spellId);
+    return ids;
+}
+
 static std::vector<Position> SonOfFlameSpawnPositions =
 {
     { 1014.3245849609375f,  -88.8020858764648437f, 55.5272216796875f,     1.919862151145935058f },
@@ -406,6 +420,13 @@ struct boss_ragnaros_firelands : public BossAI
 
     void JustAppeared() override
     {
+        // RAGNAROS_BOSS_RC1: also safe if a respawn reuses this AI instance.
+        events.Reset();
+        _archdruidGUIDs.clear();
+        _splittingBlowTargetGUID.Clear();
+        _defeatedSonsOfFlame = 0;
+        _defeated = IsHeroic();
+        _canBeKilled = false;
         instance->SetBossState(DATA_RAGNAROS, NOT_STARTED);
         instance->instance->SpawnGroupSpawn(SPAWN_GROUP_ID_RAGNAROS_STALKERS, true);
         events.SetPhase(PHASE_INTRO);
@@ -685,11 +706,13 @@ struct boss_ragnaros_firelands : public BossAI
                     events.Repeat(26s);
                     break;
                 case EVENT_SULFURAS_SMASH:
-                    // Delay cases
-                    if (events.IsInPhase(PHASE_THREE) && Milliseconds(events.GetTimeUntilEvent(EVENT_SULFURAS_SMASH)) < 2s)
-                        events.Repeat(2s);
-                    if (me->HasAura(SPELL_WORLD_IN_FLAMES))
+                    // The current event has already been dequeued. Do not query its own timer.
+                    // A deferred cast must not also execute and enqueue the regular repeat.
+                    if (me->HasAura(sSpellMgr->GetSpellIdForDifficulty(SPELL_WORLD_IN_FLAMES, me)))
+                    {
                         events.Repeat(1s);
+                        break;
+                    }
 
                     DoCastAOE(SPELL_SULFURAS_SMASH_AOE, CastSpellExtraArgs().AddSpellMod(SPELLVALUE_MAX_TARGETS, 1));
                     events.Repeat(events.IsInPhase(PHASE_TWO) ? 40s : 30s);
@@ -739,6 +762,11 @@ struct boss_ragnaros_firelands : public BossAI
                         me->SetFacingToObject(splittingBlow);
                         me->SetOrientationTowards(splittingBlow);
                         DoCastSelf(SPELL_SPLITTING_BLOW);
+                    }
+                    else
+                    {
+                        // A stale nonempty GUID is not a usable splitting-blow support.
+                        EnterEvadeMode(EVADE_REASON_OTHER);
                     }
                     break;
                 case EVENT_MOLTEN_SEED:
@@ -895,7 +923,8 @@ private:
         instance->instance->SpawnGroupDespawn(SPAWN_GROUP_ID_RAGNAROS_STALKERS);
         events.Reset();
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
-        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_DELUGE);
+        for (uint32 spellId : RagnarosSpellFamily(SPELL_DELUGE))
+            instance->DoRemoveAurasDueToSpellOnPlayers(spellId);
 
         if (victorious)
         {
@@ -1358,7 +1387,7 @@ struct npc_ragnaros_dreadflame : public NullCreatureAI
                 if (availableSpreadLocations.empty())
                     break;
 
-                Trinity::Containers::RandomResize(availableSpreadLocations, std::ceil(_occupiedDreadflameIndexes.size() / 2));
+                Trinity::Containers::RandomResize(availableSpreadLocations, (_occupiedDreadflameIndexes.size() + 1) / 2);
 
                 _newlyStoredDreadflameIndexes.clear();
                 for (uint16 index : availableSpreadLocations)
@@ -1464,15 +1493,32 @@ struct npc_ragnaros_cloudburst : public NullCreatureAI
 
     void OnSpellClick(Unit* clicker, bool& result) override
     {
-        if (!_allowedSpellClicks)
-            result = false;
-        else
-        {
-            --_allowedSpellClicks;
-            clicker->CastSpell(nullptr, SPELL_DELUGE);
+        result = false;
+        if (!_allowedSpellClicks || !me->IsAlive() || !clicker || !clicker->IsPlayer() || !clicker->IsAlive()
+            || !clicker->IsWithinDistInMap(me, INTERACTION_DISTANCE))
+            return;
 
-            if (!_allowedSpellClicks)
-                me->DespawnOrUnsummon();
+        InstanceScript* instance = me->GetInstanceScript();
+        if (!instance || instance->GetBossState(DATA_RAGNAROS) != IN_PROGRESS)
+            return;
+
+        for (uint32 spellId : RagnarosSpellFamily(SPELL_DELUGE))
+            if (clicker->HasAura(spellId))
+                return;
+
+        uint32 delugeId = sSpellMgr->GetSpellIdForDifficulty(SPELL_DELUGE, clicker);
+        // Direct execution keeps this instant self-buff atomic with the charge.
+        // Unlike a fully triggered cast, it does NOT bypass ordinary cast/target checks.
+        if (clicker->CastSpell(nullptr, SPELL_DELUGE, CastSpellExtraArgs(TRIGGERED_CAST_DIRECTLY)) != SPELL_CAST_OK
+            || !clicker->HasAura(delugeId))
+            return;
+
+        --_allowedSpellClicks;
+        result = true;
+        if (!_allowedSpellClicks)
+        {
+            me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+            me->DespawnOrUnsummon();
         }
     }
 
@@ -1741,9 +1787,16 @@ class spell_ragnaros_burning_speed : public AuraScript
     void HandlePeriodic(AuraEffect const* /*aurEff*/)
     {
         Unit* target = GetTarget();
-        uint8 stacks = ceilf(target->GetHealthPct() / 10);
+        // Ten stacks at full health, one per 5% above 50%, none at/below 50%.
+        uint8 stacks = uint8(std::clamp(std::ceil((target->GetHealthPct() - 50.0f) / 5.0f), 0.0f, 10.0f));
+        uint32 burningSpeedId = sSpellMgr->GetSpellIdForDifficulty(SPELL_BURNING_SPEED_AURA, target);
+        if (!stacks)
+        {
+            target->RemoveAurasDueToSpell(burningSpeedId, target->GetGUID());
+            return;
+        }
 
-        if (Aura* burningSpeed = target->GetAura(SPELL_BURNING_SPEED_AURA, target->GetGUID()))
+        if (Aura* burningSpeed = target->GetAura(burningSpeedId, target->GetGUID()))
             burningSpeed->SetStackAmount(stacks);
         else
             target->CastSpell(nullptr, SPELL_BURNING_SPEED_AURA, CastSpellExtraArgs().AddSpellMod(SPELLVALUE_AURA_STACK, stacks));

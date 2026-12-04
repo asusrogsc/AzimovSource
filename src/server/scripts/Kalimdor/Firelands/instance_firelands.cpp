@@ -855,7 +855,7 @@ class instance_firelands : public InstanceMapScript
                     case Progression::DataOrbGuid:
                         return _orbGUID;
                     case DATA_RANDOM_SPLITTING_BLOW_GUID:
-                        return Trinity::Containers::SelectRandomContainerElement(_splittingBlowGUIDs);
+                        return _splittingBlowGUIDs.empty() ? ObjectGuid::Empty : Trinity::Containers::SelectRandomContainerElement(_splittingBlowGUIDs);
                     default:
                         return InstanceScript::GetGuidData(type);
                 }

@@ -138,6 +138,7 @@ void AddSC_boss_alakir();
 void AddSC_instance_firelands();             //Firelands
 void AddSC_firelands();
 void AddSC_firelands_trash_azimov();
+void AddSC_ragnaros_trash_rc1();
 void AddSC_boss_alysrazor();
 void AddSC_boss_baleroc();
 void AddSC_boss_lord_rhyolith();
@@ -300,6 +301,7 @@ void AddKalimdorScripts()
     AddSC_instance_firelands();             //Firelands
     AddSC_firelands();
     AddSC_firelands_trash_azimov();
+    AddSC_ragnaros_trash_rc1();
     AddSC_boss_alysrazor();
     AddSC_boss_baleroc();
     AddSC_boss_lord_rhyolith();
