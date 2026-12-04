@@ -3,6 +3,8 @@
  * worldserver.conf :
  *   Azimov.WorldLoot.Enable = 1
  *   Azimov.WorldLoot.Chance = 0.01   (chance de loot en pourcent par monstre, pour chaque légendaire)
+ *   Azimov.WorldLoot.Chance.Qualite8 = 0   (chance propre aux objets de qualité 8 ; absent ou -1 = Azimov.WorldLoot.Chance)
+ *   (même principe pour n'importe quelle qualité : Azimov.WorldLoot.Chance.Qualite5, .Qualite9...)
  * La colonne chance de la table remplace cette valeur pour un légendaire si elle est > 0 (0 = valeur du .conf).
  * Lu à chaque monstre : « .reload config » suffit après un changement du .conf.
  *
@@ -31,6 +33,7 @@
 #include "Random.h"
 #include <map>
 #include <mutex>
+#include <string>
 #include <vector>
 
 namespace
@@ -41,6 +44,7 @@ namespace
         uint8 minLevel;
         uint32 item;
         float chance;
+        uint32 quality;
     };
 
     std::map<uint32, std::vector<Version>> sLegendaries; // légendaire -> versions actives
@@ -67,12 +71,13 @@ namespace
         {
             Field* fields = result->Fetch();
             uint32 item = fields[3].GetUInt32();
-            if (!sObjectMgr->GetItemTemplate(item))
+            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item);
+            if (!proto)
             {
                 TC_LOG_ERROR("sql.sql", "Azimov WorldLoot : objet %u inconnu (azimov_world_loot), ignoré.", item);
                 continue;
             }
-            sLegendaries[fields[0].GetUInt16()].push_back({ fields[1].GetUInt32(), fields[2].GetUInt8(), item, fields[4].GetFloat() });
+            sLegendaries[fields[0].GetUInt16()].push_back({ fields[1].GetUInt32(), fields[2].GetUInt8(), item, fields[4].GetFloat(), proto->GetQuality() });
             ++count;
         } while (result->NextRow());
 
@@ -140,7 +145,13 @@ void AzimovWorldLoot::OnLootGenerated(Creature* creature, Player* looter)
             continue;
 
         auto const& target = Trinity::Containers::SelectRandomContainerElement(candidates);
-        float const chance = target.second->chance > 0.0f ? target.second->chance : confChance;
+        float chance = target.second->chance;
+        if (chance <= 0.0f)
+        {
+            // taux propre à la qualité de l'objet si le .conf en donne un, sinon taux général
+            float const qualityChance = sConfigMgr->GetFloatDefault("Azimov.WorldLoot.Chance.Qualite" + std::to_string(target.second->quality), -1.0f);
+            chance = qualityChance >= 0.0f ? qualityChance : confChance;
+        }
         if (chance <= 0.0f || !roll_chance_f(chance))
             continue;
 
