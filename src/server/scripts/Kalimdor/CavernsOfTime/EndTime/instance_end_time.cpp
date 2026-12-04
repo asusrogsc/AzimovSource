@@ -266,7 +266,7 @@ public:
             switch (type)
             {
                 case DATA_COLLECTED_FRAGMENT_OF_JAINAS_STAFF:
-                    if (GetBossState(DATA_ECHO_OF_JAINA) == DONE)
+                    if (GetBossState(DATA_ECHO_OF_JAINA) == DONE || _collectedStaffFragments >= 16)
                         break;
 
                     ++_collectedStaffFragments;
@@ -277,7 +277,7 @@ public:
                         if (Creature* circle = GetCreature(DATA_ARCANE_CIRCLE))
                             circle->CastSpell(nullptr, SPELL_SUMMON_PHANTOM);
                     }
-                    else
+                    else if (GetBossState(DATA_ECHO_OF_JAINA) == NOT_STARTED && !instance->IsSpawnGroupActive(SPAWN_GROUP_ID_ECHO_OF_JAINA))
                         instance->SpawnGroupSpawn(SPAWN_GROUP_ID_ECHO_OF_JAINA);
                     break;
                 default:

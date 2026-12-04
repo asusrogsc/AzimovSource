@@ -33,6 +33,7 @@
 #include "TemporarySummon.h"
 #include "MotionMaster.h"
 #include "Map.h"
+#include "ObjectMgr.h"
 
 namespace EndTime
 {
@@ -94,9 +95,21 @@ struct npc_end_time_nozdormu : public NullCreatureAI
         return true;
     }
 
-    bool GossipSelect(Player* /*player*/, uint32 /*menuId*/, uint32 /*gossipListId*/) override
+    bool GossipSelect(Player* player, uint32 /*menuId*/, uint32 /*gossipListId*/) override
     {
-        // Todo: Well of Eternity teleport
+        CloseGossipMenuFor(player);
+
+        if (!_instance || _instance->GetBossState(DATA_MUROZOND) != DONE)
+            return true;
+
+        if (player->IsInCombat())
+            return true;
+
+        // Azimov : entrée réelle du Puits d'éternité (areatrigger_teleport), coordonnées de l'IA en secours
+        if (AreaTriggerStruct const* at = sObjectMgr->GetMapEntranceTrigger(939))
+            player->TeleportTo(at->target_mapId, at->target_X, at->target_Y, at->target_Z, at->target_Orientation);
+        else
+            player->TeleportTo(939, 3243.829102f, -5002.42627f, 194.093994f, 2.306343f);
 
         return true;
     }
@@ -227,35 +240,37 @@ struct go_end_time_time_transit_device : public GameObjectAI
         if (!_instance)
             return false;
 
+        if (player->IsInCombat())
+        {
+            CloseGossipMenuFor(player);
+            return true;
+        }
+
+        ClearGossipMenuFor(player);
+
         if (player->GetAreaId() != AREA_ID_ENTRYWAY_OF_TIME)
             AddGossipItemFor(player, GOSSIP_MENU_ID_SELECT_YOUR_DESTINATION, GOSSIP_INDEX_TELEPORT_TO_ENTRYWAY_OF_TIME, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + AsUnderlyingType(GOSSIP_INDEX_TELEPORT_TO_ENTRYWAY_OF_TIME));
 
-        // Azimov : les deux échos de l'instance sont Jaina (sanctuaire bleu) puis Baine (sanctuaire noir),
-        // puis le sanctuaire de bronze (Murozond) quand les deux sont vaincus.
+        // Azimov : premier écho Jaina (sanctuaire bleu), puis second écho au choix, puis Murozond (sanctuaire de bronze).
         auto addOption = [&](TimeTransitGossipIndexes index)
         {
             AddGossipItemFor(player, GOSSIP_MENU_ID_SELECT_YOUR_DESTINATION, index, GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + AsUnderlyingType(index));
         };
 
-        bool const jainaDone   = _instance->GetBossState(DATA_ECHO_OF_JAINA) == DONE;
-        bool const baineDone   = _instance->GetBossState(DATA_ECHO_OF_BAINE) == DONE;
-        bool const tyrandeDone = _instance->GetBossState(DATA_ECHO_OF_TYRANDE) == DONE;
+        bool const jainaDone    = _instance->GetBossState(DATA_ECHO_OF_JAINA) == DONE;
+        bool const baineDone    = _instance->GetBossState(DATA_ECHO_OF_BAINE) == DONE;
+        bool const tyrandeDone  = _instance->GetBossState(DATA_ECHO_OF_TYRANDE) == DONE;
         bool const sylvanasDone = _instance->GetBossState(DATA_ECHO_OF_SYLVANAS) == DONE;
         uint8 const defeatedEchoes = uint8(jainaDone) + uint8(baineDone) + uint8(tyrandeDone) + uint8(sylvanasDone);
 
-        // Premier écho : Jaina. Second écho au choix : Sylvanas, Tyrande ou Baine. Puis Murozond.
-        addOption(GOSSIP_INDEX_TELEPORT_TO_BLUE_DRAGONSHRINE_FIRST_ECHO);
-        if (jainaDone && defeatedEchoes < 2)
-        {
+        if (jainaDone || defeatedEchoes < 2)
+            addOption(GOSSIP_INDEX_TELEPORT_TO_BLUE_DRAGONSHRINE_FIRST_ECHO);
+
+        if ((jainaDone && defeatedEchoes < 2) || sylvanasDone)
             addOption(GOSSIP_INDEX_TELEPORT_TO_RUBY_DRAGONSHRINE_SECOND_ECHO);
+        if ((jainaDone && defeatedEchoes < 2) || tyrandeDone)
             addOption(GOSSIP_INDEX_TELEPORT_TO_EMERALD_DRAGONSHRINE_SECOND_ECHO);
-            addOption(GOSSIP_INDEX_TELEPORT_TO_BLACK_DRAGONSHRINE_SECOND_ECHO);
-        }
-        else if (sylvanasDone)
-            addOption(GOSSIP_INDEX_TELEPORT_TO_RUBY_DRAGONSHRINE_SECOND_ECHO);
-        else if (tyrandeDone)
-            addOption(GOSSIP_INDEX_TELEPORT_TO_EMERALD_DRAGONSHRINE_SECOND_ECHO);
-        else if (baineDone)
+        if ((jainaDone && defeatedEchoes < 2) || baineDone)
             addOption(GOSSIP_INDEX_TELEPORT_TO_BLACK_DRAGONSHRINE_SECOND_ECHO);
 
         if (defeatedEchoes >= 2)
@@ -269,10 +284,14 @@ struct go_end_time_time_transit_device : public GameObjectAI
     bool GossipSelect(Player* player, uint32 /*gossipMenuId*/, uint32 action) override
     {
         uint32 index = player->PlayerTalkClass->GetGossipOptionAction(action) - GOSSIP_ACTION_INFO_DEF;
+        CloseGossipMenuFor(player);
+
+        if (player->IsInCombat())
+            return true;
+
         auto itr = TransitDeviceTeleportSpells.find(index);
         if (itr != TransitDeviceTeleportSpells.end())
             player->CastSpell(player, itr->second);
-        ClearGossipMenuFor(player);
 
         return true;
     }
@@ -341,7 +360,8 @@ enum Events
 {
     EVENT_PULVERIZE = 1,
     EVENT_THROW_TOTEM,
-    EVENT_CHECK_LAVA
+    EVENT_CHECK_LAVA,
+    EVENT_RESTORE_REACT
 };
 
 enum Creatures
@@ -370,9 +390,19 @@ struct boss_echo_of_baine : public BossAI
             Talk(SAY_SLAY, victim);
     }
 
+    void Reset() override
+    {
+        _Reset();
+        me->SetReactState(REACT_AGGRESSIVE);
+        me->RemoveAurasDueToSpell(SPELL_MOLTEN_AXE);
+    }
+
     void JustEngagedWith(Unit* who) override
     {
         BossAI::JustEngagedWith(who);
+        if (!me->IsInCombat())
+            return;
+
         Talk(SAY_AGGRO, who);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me, 1);
         events.ScheduleEvent(EVENT_THROW_TOTEM, 10s);
@@ -382,10 +412,15 @@ struct boss_echo_of_baine : public BossAI
 
     void EnterEvadeMode(EvadeReason why) override
     {
+        if (!_EnterEvadeMode(why))
+            return;
+
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
+        me->SetReactState(REACT_AGGRESSIVE);
+        me->RemoveAurasDueToSpell(SPELL_MOLTEN_AXE);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_MAGMA);
         RemoveTotemsFromPlayers();
         summons.DespawnAll();
-        _EnterEvadeMode(why);
         _DespawnAtEvade();
     }
 
@@ -394,6 +429,7 @@ struct boss_echo_of_baine : public BossAI
         BossAI::JustDied(killer);
         Talk(SAY_DEATH);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_MAGMA);
         RemoveTotemsFromPlayers();
     }
 
@@ -418,6 +454,7 @@ struct boss_echo_of_baine : public BossAI
         // Fin du bond de Pulvérisation : impact et destruction de la plate-forme
         if (type == EFFECT_MOTION_TYPE && id == EVENT_JUMP)
         {
+            events.CancelEvent(EVENT_RESTORE_REACT);
             DoCastSelf(SPELL_PULVERIZE_IMPACT, true);
             me->SetReactState(REACT_AGGRESSIVE);
         }
@@ -451,8 +488,12 @@ struct boss_echo_of_baine : public BossAI
                         me->SetReactState(REACT_PASSIVE);
                         me->AttackStop();
                         DoCast(target, SPELL_PULVERIZE_JUMP);
+                        events.ScheduleEvent(EVENT_RESTORE_REACT, 3s);
                     }
                     events.Repeat(40s);
+                    break;
+                case EVENT_RESTORE_REACT:
+                    me->SetReactState(REACT_AGGRESSIVE);
                     break;
                 case EVENT_CHECK_LAVA:
                     CheckLava();
@@ -578,9 +619,20 @@ struct boss_echo_of_tyrande : public BossAI
         BossAI::MoveInLineOfSight(who);
     }
 
+    void Reset() override
+    {
+        _Reset();
+        _phase = 0;
+        me->RemoveAurasDueToSpell(SPELL_LUNAR_GUIDANCE);
+        me->RemoveAurasDueToSpell(SPELL_TEARS_OF_ELUNE);
+    }
+
     void JustEngagedWith(Unit* who) override
     {
         BossAI::JustEngagedWith(who);
+        if (!me->IsInCombat())
+            return;
+
         Talk(SAY_AGGRO, who);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me, 1);
         _phase = 0;
@@ -591,9 +643,13 @@ struct boss_echo_of_tyrande : public BossAI
 
     void EnterEvadeMode(EvadeReason why) override
     {
+        if (!_EnterEvadeMode(why))
+            return;
+
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
+        me->RemoveAurasDueToSpell(SPELL_LUNAR_GUIDANCE);
+        me->RemoveAurasDueToSpell(SPELL_TEARS_OF_ELUNE);
         summons.DespawnAll();
-        _EnterEvadeMode(why);
         _DespawnAtEvade();
     }
 
@@ -623,13 +679,13 @@ struct boss_echo_of_tyrande : public BossAI
             Talk(SAY_GUIDANCE_1);
             DoCastSelf(SPELL_LUNAR_GUIDANCE, true);
         }
-        else if (_phase == 1 && me->HealthBelowPctDamaged(55, damage))
+        if (_phase == 1 && me->HealthBelowPctDamaged(55, damage))
         {
             _phase = 2;
             Talk(SAY_GUIDANCE_2);
             DoCastSelf(SPELL_LUNAR_GUIDANCE, true);
         }
-        else if (_phase == 2 && me->HealthBelowPctDamaged(30, damage))
+        if (_phase == 2 && me->HealthBelowPctDamaged(30, damage))
         {
             _phase = 3;
             Talk(SAY_TEARS);
@@ -691,6 +747,9 @@ struct npc_echo_of_tyrande_moonlance : public NullCreatureAI
 
     void IsSummonedBy(Unit* summoner) override
     {
+        if (me->GetEntry() != NPC_MOONLANCE)
+            return;
+
         float angle = summoner ? summoner->GetAngle(me) : me->GetOrientation();
         Launch(angle);
     }
@@ -788,9 +847,22 @@ struct boss_echo_of_sylvanas : public BossAI
 {
     boss_echo_of_sylvanas(Creature* creature) : BossAI(creature, DATA_ECHO_OF_SYLVANAS), _calling(false) { }
 
+    void Reset() override
+    {
+        _Reset();
+        _calling = false;
+        _ghouls.clear();
+        _gaps.clear();
+        me->RemoveAurasDueToSpell(SPELL_CALLING_IMMUNITY);
+        me->SetReactState(REACT_AGGRESSIVE);
+    }
+
     void JustEngagedWith(Unit* who) override
     {
         BossAI::JustEngagedWith(who);
+        if (!me->IsInCombat())
+            return;
+
         Talk(SAY_AGGRO, who);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me, 1);
         ScheduleCombatEvents();
@@ -799,12 +871,17 @@ struct boss_echo_of_sylvanas : public BossAI
 
     void EnterEvadeMode(EvadeReason why) override
     {
+        if (!_EnterEvadeMode(why))
+            return;
+
         Talk(SAY_RESET);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         summons.DespawnAll();
         _ghouls.clear();
+        _gaps.clear();
         _calling = false;
-        _EnterEvadeMode(why);
+        me->RemoveAurasDueToSpell(SPELL_CALLING_IMMUNITY);
+        me->SetReactState(REACT_AGGRESSIVE);
         _DespawnAtEvade();
     }
 
@@ -878,7 +955,7 @@ struct boss_echo_of_sylvanas : public BossAI
                 case EVENT_WRACKING_PAIN:
                     HandleWrackingPain();
                     if (_ghouls.empty())
-                        events.ScheduleEvent(EVENT_CALLING_END, 1s);
+                        EndCalling();
                     else
                         events.Repeat(1s);
                     break;

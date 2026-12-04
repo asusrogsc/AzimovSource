@@ -100,6 +100,14 @@ struct boss_echo_of_jaina : public BossAI
         _firstSpawn = instance->GetBossState(DATA_ECHO_OF_JAINA) == NOT_STARTED;
     }
 
+    void Reset() override
+    {
+        _Reset();
+        _frostBladeCount = 0;
+        _frostboltVolleyCount = 0;
+        me->SetReactState(REACT_AGGRESSIVE);
+    }
+
     void JustAppeared() override
     {
         if (_firstSpawn)
@@ -115,6 +123,9 @@ struct boss_echo_of_jaina : public BossAI
     void JustEngagedWith(Unit* who) override
     {
         BossAI::JustEngagedWith(who);
+        if (!me->IsInCombat())
+            return;
+
         Talk(SAY_AGGRO, who);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me, 1);
         events.SetPhase(PHASE_COMBAT);
@@ -123,10 +134,14 @@ struct boss_echo_of_jaina : public BossAI
         events.ScheduleEvent(EVENT_BLINK, 19s);
     }
 
-    void EnterEvadeMode(EvadeReason /*why*/) override
+    void EnterEvadeMode(EvadeReason why) override
     {
+        if (!_EnterEvadeMode(why))
+            return;
+
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         summons.DespawnAll();
+        me->SetReactState(REACT_AGGRESSIVE);
         _DespawnAtEvade();
     }
 
@@ -217,8 +232,14 @@ struct boss_echo_of_jaina : public BossAI
                     events.Repeat(24s);
                     break;
                 case EVENT_FACE_HIGHEST_THREAT_TARGET:
-                    DoCast(me->GetThreatManager().GetCurrentVictim(), SPELL_FACE_HIGHEST_THREAT_TARGET);
+                {
+                    Unit* target = SelectTarget(SELECT_TARGET_MAXTHREAT, 0, 100.0f, true);
+                    if (!target)
+                        target = me->GetThreatManager().GetCurrentVictim();
+                    if (target)
+                        DoCast(target, SPELL_FACE_HIGHEST_THREAT_TARGET);
                     break;
+                }
                 case EVENT_FLARECORE:
                     DoCastAOE(SPELL_FLARECORE, CastSpellExtraArgs().AddSpellMod(SPELLVALUE_MAX_TARGETS, 1));
                     break;
@@ -379,12 +400,11 @@ class spell_echo_of_jaina_blink : public SpellScript
             return false;
         });
 
-        if (blinkTargets.size() > 1)
-        {
-            blinkTargets.sort(Trinity::ObjectDistanceOrderPred(GetCaster()));
-            blinkTargets.resize(1);
-            target = *blinkTargets.front();
-        }
+        if (blinkTargets.empty())
+            return;
+
+        blinkTargets.sort(Trinity::ObjectDistanceOrderPred(GetCaster()));
+        target = *blinkTargets.front();
     }
 
     void Register() override

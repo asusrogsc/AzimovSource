@@ -1,6 +1,6 @@
 /*
  * Azimov - Mascotte de services (creature_template 1000025, ScriptName npc_azimov_mascotte)
- * Menu à icônes : capitale Azimov (.tele azimov2), capitales de la faction + cités neutres,
+ * Menu à icônes : capitale Azimov (map 1400), capitales de la faction + cités neutres,
  * réparation directe, banque (+ banque de bataillon), marchand.
  */
 
@@ -58,7 +58,7 @@ namespace
     // Ajouter une ligne ici suffit pour une nouvelle destination.
     Destination const Destinations[] =
     {
-        { "Capitale Azimov",  "Spell_Arcane_MassTeleport",         GROUP_AZIMOV,   "azimov2", 0,   0.f,       0.f,        0.f,       0.f      },
+        { "Capitale Azimov",  "Spell_Arcane_PortalDalaran",        GROUP_AZIMOV,   nullptr,   1400, -1770.511f, -1800.243f, 17.7746f, 6.27528f },
         { "Hurlevent",        "Spell_Arcane_TeleportStormWind",    GROUP_ALLIANCE, nullptr,   0,   -8833.38f, 628.628f,   94.0066f,  1.06535f },
         { "Forgefer",         "Spell_Arcane_TeleportIronForge",    GROUP_ALLIANCE, nullptr,   0,   -4918.88f, -940.406f,  501.564f,  5.42347f },
         { "Darnassus",        "Spell_Arcane_TeleportDarnassus",    GROUP_ALLIANCE, nullptr,   1,   9949.56f,  2284.21f,   1341.4f,   1.59587f },

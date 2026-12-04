@@ -11,7 +11,12 @@
  *   - il attaque la cible du familier principal et défend le chasseur (sauf si le principal est en passif) ;
  *   - il utilise l'attaque de base de sa famille (Griffe / Morsure / Fracasser) ;
  *   - il disparaît quand le familier principal est renvoyé ou meurt, et revient avec lui ;
- *   - s'il meurt, il revient DELAI_RETOUR_MS plus tard.
+ *   - s'il meurt, il revient DELAI_RETOUR_MS plus tard ;
+ *   - il reçoit les mêmes avantages que le principal : chaque seconde, les auras bénéfiques du principal
+ *     qui modifient vitesse d'attaque, hâte, critique, toucher, expertise, dégâts infligés / subis,
+ *     esquive, soins reçus et vitesse de course sont recopiées (même valeur, mêmes charges, même durée),
+ *     dont la Hâte du dompteur (gants, 45 %) et les buffs de talents du chasseur.
+ *     Vie, armure, puissance d'attaque et dégâts ne passent pas par là : CopierStats copie déjà les totaux.
  *
  * Spell.dbc (client + serveur) : sort passif, APPLY_AURA 226 (PERIODIC_DUMMY), période 1000 ms.
  * Lien : spell_script_names (1000113, 'spell_azimov_appel_meute').
@@ -34,6 +39,7 @@
 #include "SpellScript.h"
 #include "TemporarySummon.h"
 #include <cmath>
+#include <set>
 
 namespace AzMeute
 {
@@ -114,6 +120,55 @@ namespace AzMeute
                 data = chercher(PET_SLOT_FIRST_STABLE_SLOT, PET_SLOT_LAST_STABLE_SLOT);
         }
         return data;
+    }
+
+    // Effets d'aura recopiés du principal (ceux que CopierStats ne prend pas déjà en compte)
+    bool EffetCopiable(uint32 auraType)
+    {
+        switch (auraType)
+        {
+            case SPELL_AURA_MOD_ATTACKSPEED:
+            case SPELL_AURA_MOD_DAMAGE_DONE:
+            case SPELL_AURA_MOD_INCREASE_SPEED:
+            case SPELL_AURA_MOD_DODGE_PERCENT:
+            case SPELL_AURA_MOD_WEAPON_CRIT_PERCENT:
+            case SPELL_AURA_MOD_HIT_CHANCE:
+            case SPELL_AURA_MOD_CASTING_SPEED_NOT_STACK:
+            case SPELL_AURA_MOD_DAMAGE_PERCENT_DONE:
+            case SPELL_AURA_MOD_DAMAGE_PERCENT_TAKEN:
+            case SPELL_AURA_MOD_HEALING_PCT:
+            case SPELL_AURA_MOD_SPEED_ALWAYS:
+            case SPELL_AURA_MOD_MELEE_HASTE:
+            case SPELL_AURA_MOD_RANGED_HASTE:
+            case SPELL_AURA_MOD_ATTACKER_MELEE_CRIT_CHANCE:
+            case SPELL_AURA_MOD_MELEE_RANGED_HASTE:
+            case SPELL_AURA_MOD_MELEE_HASTE_2:
+            case SPELL_AURA_MOD_EXPERTISE:
+            case SPELL_AURA_MOD_CRIT_PCT:
+            case SPELL_AURA_MOD_MELEE_HASTE_3:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    // Aura bénéfique dont tous les effets sont copiables
+    bool AuraCopiable(AuraApplication const* app)
+    {
+        if (!app || !app->IsPositive())
+            return false;
+        Aura const* aura = app->GetBase();
+        bool effet = false;
+        for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+        {
+            if (AuraEffect const* eff = aura->GetEffect(i))
+            {
+                if (!EffetCopiable(eff->GetAuraType()))
+                    return false;
+                effet = true;
+            }
+        }
+        return effet;
     }
 
     // Copie les stats du familier principal (pct = 100 -> identique)
@@ -255,6 +310,14 @@ namespace AzMeute
             else
                 _stats -= diff;
 
+            if (_auras <= diff)
+            {
+                _auras = 1000;
+                CopierAuras(principal);
+            }
+            else
+                _auras -= diff;
+
             if (_reflexion <= diff)
             {
                 _reflexion = 500;
@@ -278,7 +341,7 @@ namespace AzMeute
                 {
                     CastSpellExtraArgs args(TriggerCastFlags(TRIGGERED_IGNORE_POWER_COST | TRIGGERED_IGNORE_GCD));
                     if (me->CastSpell(victim, _attaque, args) == SPELL_CAST_OK)
-                        _recharge = RECHARGE_ATTAQUE;
+                        _recharge = uint32(RECHARGE_ATTAQUE * std::max(0.1f, me->m_modAttackSpeedPct[BASE_ATTACK])); // la hâte raccourcit aussi l'attaque de base
                 }
             }
             else
@@ -287,10 +350,63 @@ namespace AzMeute
             DoMeleeAttackIfReady();
         }
 
+        // Recopie les auras bénéfiques du principal (Hâte du dompteur, talents, buffs...) et retire celles qu'il n'a plus
+        void CopierAuras(Pet* principal)
+        {
+            std::set<uint32> voulues;
+            for (auto const& paire : principal->GetAppliedAuras())
+            {
+                AuraApplication const* app = paire.second;
+                if (!AuraCopiable(app))
+                    continue;
+
+                Aura const* source = app->GetBase();
+                uint32 const id = source->GetId();
+                if (!voulues.insert(id).second)
+                    continue;
+
+                Aura* copie = me->GetAura(id);
+                if (!copie)
+                {
+                    copie = me->AddAura(id, me);
+                    if (!copie)
+                        continue;
+                    _copiees.insert(id);
+                }
+                else if (!_copiees.count(id))
+                    continue; // aura propre au second : on n'y touche pas
+
+                if (copie->GetStackAmount() != source->GetStackAmount())
+                    copie->SetStackAmount(source->GetStackAmount());
+                if (copie->GetMaxDuration() != source->GetMaxDuration())
+                    copie->SetMaxDuration(source->GetMaxDuration());
+                if (!source->IsPermanent())
+                    copie->SetDuration(source->GetDuration());
+                for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+                    if (AuraEffect const* src = source->GetEffect(i))
+                        if (AuraEffect* dst = copie->GetEffect(i))
+                            if (dst->GetAmount() != src->GetAmount())
+                                dst->ChangeAmount(src->GetAmount());
+            }
+
+            for (auto it = _copiees.begin(); it != _copiees.end();)
+            {
+                if (!voulues.count(*it))
+                {
+                    me->RemoveAurasDueToSpell(*it);
+                    it = _copiees.erase(it);
+                }
+                else
+                    ++it;
+            }
+        }
+
     private:
         ObjectGuid _owner;
         uint32 _attaque;
         float _pct;
+        std::set<uint32> _copiees;
+        uint32 _auras = 0;
         uint32 _stats = 0;
         uint32 _reflexion = 0;
         uint32 _recharge = 0;

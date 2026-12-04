@@ -36,6 +36,7 @@ TODO List:
 #include "SpellInfo.h"
 #include "SpellScript.h"
 #include "TemporarySummon.h"
+#include <algorithm>
 
 namespace EndTime::Murozond
 {
@@ -148,9 +149,21 @@ struct boss_murozond : public BossAI
         _Reset();
     }
 
+    void Reset() override
+    {
+        if (_defeated)
+            return;
+
+        _Reset();
+        _rewindTimeCount = 0;
+    }
+
     void JustEngagedWith(Unit* who) override
     {
         _JustEngagedWith(who);
+        if (!me->IsInCombat())
+            return;
+
         instance->DoCastSpellOnPlayers(SPELL_SANDS_OF_THE_HOURGLASS);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me, 1);
         Talk(SAY_AGGRO);
@@ -162,16 +175,25 @@ struct boss_murozond : public BossAI
                 nozdormu->AI()->DoAction(ACTION_ENCOUNTER_INTRO);
     }
 
-    void EnterEvadeMode(EvadeReason /*why*/) override
+    void EnterEvadeMode(EvadeReason why) override
     {
+        if (_defeated)
+            return;
+
+        if (!_EnterEvadeMode(why))
+            return;
+
         if (GameObject* hourglass = instance->GetGameObject(DATA_HOURGLASS_OF_TIME))
             hourglass->SetFlag(GAMEOBJECT_FLAGS, GO_FLAG_NOT_SELECTABLE);
 
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_SANDS_OF_THE_HOURGLASS);
         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_TEMPORAL_BLAST);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_BLESSING_OF_THE_BRONZE_DRAGON_FLIGHT);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         instance->SetBossState(DATA_MUROZOND, FAIL);
         summons.DespawnAll();
+        events.Reset();
+        scheduler.CancelAll();
         me->DespawnOrUnsummon();
     }
 
@@ -254,12 +276,21 @@ struct boss_murozond : public BossAI
                 {
                     if (Player* player = itr.GetSource())
                     {
-                        if (player->HasAura(SPELL_SANDS_OF_THE_HOURGLASS))
-                        {
-                            if (player->isDead())
-                                player->ResurrectPlayer(100.f);
+                        if (player->IsGameMaster())
+                            continue;
 
-                            player->SetPower(POWER_ALTERNATE_POWER, player->GetMaxPower(POWER_ALTERNATE_POWER) - _rewindTimeCount);
+                        bool hasSands = player->HasAura(SPELL_SANDS_OF_THE_HOURGLASS);
+                        if (player->isDead())
+                        {
+                            player->ResurrectPlayer(1.0f); // 1.0 = 100 % (multiplicateur, pas un pourcentage)
+                            player->CastSpell(player, SPELL_SANDS_OF_THE_HOURGLASS, true);
+                            hasSands = true;
+                        }
+
+                        if (hasSands)
+                        {
+                            int32 const maxPower = player->GetMaxPower(POWER_ALTERNATE_POWER);
+                            player->SetPower(POWER_ALTERNATE_POWER, std::max<int32>(0, maxPower - int32(_rewindTimeCount)));
                             player->GetSpellHistory()->ResetAllCooldowns(); // Todo: does this really reset ALL of them or just class specific spells? (thinking about profession cooldowns)
                         }
                     }
@@ -314,13 +345,16 @@ struct boss_murozond : public BossAI
                 instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_TEMPORAL_BLAST);
                 if (Player* player = me->GetLootRecipient())
                     player->RewardPlayerAndGroupAtKill(me, false);
+
+                me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+                me->CombatStop(true);
             }
         }
     }
 
     void UpdateAI(uint32 diff) override
     {
-        if (!UpdateVictim())
+        if (!_defeated && !UpdateVictim())
             return;
 
         events.Update(diff);
@@ -366,7 +400,8 @@ struct boss_murozond : public BossAI
                             if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 100.f, true))
                                 me->CastSpell(target, SPELL_DISTORTION_BOMB_2, true);
 
-                            task.Repeat(DistortionBombIntervals[_rewindTimeCount - 1]);
+                            std::size_t const index = std::min<std::size_t>(_rewindTimeCount > 0 ? _rewindTimeCount - 1 : 0, DistortionBombIntervals.size() - 1);
+                            task.Repeat(DistortionBombIntervals[index]);
                         });
                     break;
                 case EVENT_DESPAWN:
@@ -378,7 +413,8 @@ struct boss_murozond : public BossAI
             }
         }
 
-        DoMeleeAttackIfReady();
+        if (!_defeated)
+            DoMeleeAttackIfReady();
     }
 private:
     uint8 _rewindTimeCount;
@@ -429,6 +465,9 @@ struct npc_murozond_mirror_image : public NullCreatureAI
 
     void UpdateAI(uint32 diff) override
     {
+        if (!_summon)
+            return;
+
         _events.Update(diff);
 
         while (uint32 eventId = _events.ExecuteEvent())

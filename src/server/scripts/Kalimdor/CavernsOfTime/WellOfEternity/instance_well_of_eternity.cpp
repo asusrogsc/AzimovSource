@@ -30,6 +30,7 @@
 #include "GameObjectAI.h"
 #include "ScriptedGossip.h"
 #include "SpellInfo.h"
+#include <algorithm>
 #include <vector>
 
 namespace WellOfEternity
@@ -112,7 +113,7 @@ public:
 
             for (MapReference const& ref : instance->GetPlayers())
                 if (Player* player = ref.GetSource())
-                    if (player->IsAlive() || player->GetDistance(unit) < 100.0f)
+                    if (player->IsAlive() && !player->IsGameMaster() && player->IsWithinDist(unit, 100.0f))
                         player->KilledMonsterCredit(credit);
         }
     };
@@ -168,6 +169,21 @@ struct boss_perotharn : public BossAI
 {
     boss_perotharn(Creature* creature) : BossAI(creature, BOSS_PEROTHARN), _introDone(false), _hunted(false), _hunting(false), _frenzy(false) { }
 
+    void Reset() override
+    {
+        BossAI::Reset();
+        _hunted = false;
+        _hunting = false;
+        _frenzy = false;
+        me->RemoveAurasDueToSpell(SPELL_CAMOUFLAGE);
+        me->RemoveAurasDueToSpell(SPELL_CORRUPTING_TOUCH);
+        me->RemoveAurasDueToSpell(SPELL_FEL_QUICKNESS);
+        me->RemoveAurasDueToSpell(SPELL_ENDLESS_FRENZY);
+        me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE);
+        me->SetImmuneToPC(false);
+        me->SetReactState(REACT_AGGRESSIVE);
+    }
+
     void JustAppeared() override
     {
         // Sans l'événement d'Illidan, Peroth'arn est attaquable directement
@@ -189,6 +205,12 @@ struct boss_perotharn : public BossAI
     void JustEngagedWith(Unit* who) override
     {
         BossAI::JustEngagedWith(who);
+        if (!me->IsInCombat())
+            return;
+
+        _hunted = false;
+        _hunting = false;
+        _frenzy = false;
         Talk(SAY_AGGRO, who);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me, 1);
         DoCastSelf(SPELL_CORRUPTING_TOUCH, true);
@@ -197,12 +219,21 @@ struct boss_perotharn : public BossAI
 
     void EnterEvadeMode(EvadeReason why) override
     {
+        if (!_EnterEvadeMode(why))
+            return;
+
+        me->AddUnitState(UNIT_STATE_EVADE);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_FEL_DECAY);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_EASY_PREY);
         summons.DespawnAll();
         me->RemoveAurasDueToSpell(SPELL_CAMOUFLAGE);
+        me->RemoveAurasDueToSpell(SPELL_CORRUPTING_TOUCH);
+        me->RemoveAurasDueToSpell(SPELL_FEL_QUICKNESS);
+        me->RemoveAurasDueToSpell(SPELL_ENDLESS_FRENZY);
         me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE);
+        me->SetReactState(REACT_AGGRESSIVE);
         _hunted = _hunting = _frenzy = false;
-        _EnterEvadeMode(why);
         _DespawnAtEvade();
     }
 
@@ -211,6 +242,8 @@ struct boss_perotharn : public BossAI
         BossAI::JustDied(killer);
         Talk(SAY_DEATH);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_FEL_DECAY);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_EASY_PREY);
     }
 
     void KilledUnit(Unit* victim) override
@@ -237,7 +270,8 @@ struct boss_perotharn : public BossAI
             _hunted = true;
             StartHunt();
         }
-        else if (!_frenzy && me->HealthBelowPctDamaged(20, damage))
+
+        if (!_frenzy && me->HealthBelowPctDamaged(20, damage))
         {
             _frenzy = true;
             Talk(SAY_FRENZY);
@@ -367,6 +401,8 @@ struct npc_perotharn_eye : public NullCreatureAI
 
     void IsSummonedBy(Unit* /*summoner*/) override
     {
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE);
         me->SetWalk(true);
         me->GetMotionMaster()->MoveRandom(15.0f);
     }
@@ -386,7 +422,7 @@ struct npc_perotharn_eye : public NullCreatureAI
         for (MapReference const& ref : me->GetMap()->GetPlayers())
         {
             Player* player = ref.GetSource();
-            if (!player || !player->IsAlive() || player->IsGameMaster() || !me->IsWithinDist(player, 4.0f))
+            if (!player || !player->IsAlive() || player->IsGameMaster() || !me->IsWithinDist(player, 4.0f) || !me->IsWithinLOSInMap(player))
                 continue;
 
             _found = true;
@@ -462,6 +498,20 @@ struct boss_woe_queen_azshara : public BossAI
 {
     boss_woe_queen_azshara(Creature* creature) : BossAI(creature, BOSS_QUEEN_AZSHARA), _started(false), _finished(false), _wave(0) { }
 
+    void Reset() override
+    {
+        BossAI::Reset();
+        _started = false;
+        _finished = false;
+        _wave = 0;
+        _magi.clear();
+        // Azshara ne se bat pas : elle est ciblable (pour interrompre) mais ne subit aucun dégât
+        me->SetReactState(REACT_PASSIVE);
+        me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE);
+        me->SetImmuneToPC(false);
+        SetCombatMovement(false);
+    }
+
     void JustAppeared() override
     {
         if (instance->GetBossState(BOSS_QUEEN_AZSHARA) == DONE)
@@ -470,7 +520,6 @@ struct boss_woe_queen_azshara : public BossAI
             return;
         }
 
-        // Azshara ne se bat pas : elle est ciblable (pour interrompre) mais ne subit aucun dégât
         me->SetReactState(REACT_PASSIVE);
         me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE);
         me->SetImmuneToPC(false);
@@ -479,13 +528,18 @@ struct boss_woe_queen_azshara : public BossAI
 
     void MoveInLineOfSight(Unit* who) override
     {
-        if (!_started && !_finished && who->IsPlayer() && !who->ToPlayer()->IsGameMaster() && me->IsWithinDistInMap(who, 35.0f))
-            StartEncounter(who);
+        if (!_started && !_finished && who && who->IsPlayer())
+        {
+            Player* player = who->ToPlayer();
+            if (player->IsAlive() && !player->IsGameMaster() && me->IsWithinDistInMap(player, 35.0f) &&
+                me->IsWithinLOSInMap(player) && me->CanSeeOrDetect(player))
+                StartEncounter(player);
+        }
     }
 
     void AttackStart(Unit* who) override
     {
-        if (!_started && !_finished && who && who->IsPlayer())
+        if (!_started && !_finished && who && who->IsPlayer() && who->IsAlive() && !who->ToPlayer()->IsGameMaster())
             StartEncounter(who);
     }
 
@@ -505,7 +559,13 @@ struct boss_woe_queen_azshara : public BossAI
         if (_finished)
             return;
 
+        if (!_EnterEvadeMode(why))
+            return;
+
+        me->AddUnitState(UNIT_STATE_EVADE);
+        me->InterruptNonMeleeSpells(false);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_TOTAL_OBEDIENCE);
         // Les mages reprennent leur place, les morts reviennent
         for (ObjectGuid const& guid : _magi)
             if (Creature* magus = ObjectAccessor::GetCreature(*me, guid))
@@ -513,12 +573,9 @@ struct boss_woe_queen_azshara : public BossAI
                 if (!magus->IsAlive())
                     magus->Respawn(true);
                 else if (magus->IsAIEnabled())
-                    magus->AI()->EnterEvadeMode();
+                    magus->AI()->EnterEvadeMode(why);
             }
-        _magi.clear();
-        _started = false;
-        _wave = 0;
-        _EnterEvadeMode(why);
+        Reset();
         me->GetMotionMaster()->MoveTargetedHome();
         instance->SetBossState(BOSS_QUEEN_AZSHARA, FAIL);
     }
@@ -533,9 +590,6 @@ struct boss_woe_queen_azshara : public BossAI
 
         events.Update(diff);
 
-        if (me->HasUnitState(UNIT_STATE_CASTING))
-            return;
-
         while (uint32 eventId = events.ExecuteEvent())
         {
             switch (eventId)
@@ -549,6 +603,11 @@ struct boss_woe_queen_azshara : public BossAI
                     ActivateNextWave();
                     break;
                 case EVENT_TOTAL_OBEDIENCE:
+                    if (me->HasUnitState(UNIT_STATE_CASTING))
+                    {
+                        events.Repeat(1s);
+                        break;
+                    }
                     Talk(SAY_OBEDIENCE);
                     DoCastAOE(SPELL_TOTAL_OBEDIENCE);
                     events.Repeat(40s);
@@ -559,29 +618,56 @@ struct boss_woe_queen_azshara : public BossAI
                 default:
                     break;
             }
-
-            if (me->HasUnitState(UNIT_STATE_CASTING))
-                return;
         }
     }
 
 private:
     void StartEncounter(Unit* who)
     {
+        if (_started || _finished || !who || !who->IsAlive())
+            return;
+
+        DoZoneInCombat();
+        if (!IsEngaged())
+            me->EngageWithTarget(who);
+
+        if (!IsEngaged())
+            return;
+
         _started = true;
         Talk(SAY_AGGRO, who);
         instance->SetBossState(BOSS_QUEEN_AZSHARA, IN_PROGRESS);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me, 1);
-        DoZoneInCombat();
 
         _magi.clear();
-        for (uint32 entry : { NPC_MAGUS_FIRE, NPC_MAGUS_FROST, NPC_MAGUS_ARCANE })
+        std::vector<ObjectGuid> fireMagi, frostMagi, arcaneMagi;
+        auto collectMagi = [&](uint32 entry, std::vector<ObjectGuid>& out)
         {
             std::list<Creature*> list;
             me->GetCreatureListWithEntryInGrid(list, entry, 120.0f);
             for (Creature* magus : list)
-                if (magus->IsAlive())
-                    _magi.push_back(magus->GetGUID());
+            {
+                if (!magus->IsAlive())
+                    magus->Respawn(true);
+                else if (magus->IsAIEnabled())
+                    magus->AI()->EnterEvadeMode();
+                out.push_back(magus->GetGUID());
+            }
+        };
+
+        collectMagi(NPC_MAGUS_FIRE, fireMagi);
+        collectMagi(NPC_MAGUS_FROST, frostMagi);
+        collectMagi(NPC_MAGUS_ARCANE, arcaneMagi);
+
+        size_t const maxCount = std::max({ fireMagi.size(), frostMagi.size(), arcaneMagi.size() });
+        for (size_t i = 0; i < maxCount; ++i)
+        {
+            if (i < fireMagi.size())
+                _magi.push_back(fireMagi[i]);
+            if (i < frostMagi.size())
+                _magi.push_back(frostMagi[i]);
+            if (i < arcaneMagi.size())
+                _magi.push_back(arcaneMagi[i]);
         }
 
         _wave = 0;
@@ -634,7 +720,7 @@ private:
             return;
         }
 
-        if (!activeAlive)
+        if (!activeAlive && IsEngaged() && me->IsInCombat())
             ActivateNextWave();
     }
 
@@ -644,6 +730,7 @@ private:
         _finished = true;
         events.Reset();
         me->InterruptNonMeleeSpells(false);
+        instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_TOTAL_OBEDIENCE);
         Talk(SAY_END);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         instance->SetBossState(BOSS_QUEEN_AZSHARA, DONE);
@@ -662,6 +749,11 @@ private:
 struct npc_woe_enchanted_magus : public ScriptedAI
 {
     npc_woe_enchanted_magus(Creature* creature) : ScriptedAI(creature) { }
+
+    void Reset() override
+    {
+        SetInactive();
+    }
 
     void JustAppeared() override
     {
@@ -738,6 +830,7 @@ private:
     {
         _events.Reset();
         me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE);
         me->SetImmuneToPC(true);
     }
 
@@ -776,9 +869,7 @@ class spell_woe_total_obedience : public SpellScript
 
     void Register() override
     {
-        OnEffectHitTarget.Register(&spell_woe_total_obedience::PreventAura, EFFECT_0, SPELL_EFFECT_APPLY_AURA);
-        OnEffectHitTarget.Register(&spell_woe_total_obedience::PreventAura, EFFECT_1, SPELL_EFFECT_APPLY_AURA);
-        OnEffectHitTarget.Register(&spell_woe_total_obedience::PreventAura, EFFECT_2, SPELL_EFFECT_APPLY_AURA);
+        OnEffectHitTarget.Register(&spell_woe_total_obedience::PreventAura, EFFECT_ALL, SPELL_EFFECT_ANY);
         AfterHit.Register(&spell_woe_total_obedience::HandleAfterHit);
     }
 };
@@ -839,6 +930,16 @@ struct boss_woe_mannoroth : public BossAI
 {
     boss_woe_mannoroth(Creature* creature) : BossAI(creature, BOSS_MANNOROTH_AND_VAROTHEN), _portalPhase(0), _bladeEmbedded(false) { }
 
+    void Reset() override
+    {
+        BossAI::Reset();
+        _portalPhase = 0;
+        _bladeEmbedded = false;
+        me->RemoveAurasDueToSpell(SPELL_EMBEDDED_BLADE);
+        me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE);
+        me->SetImmuneToPC(false);
+    }
+
     void JustAppeared() override
     {
         me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE);
@@ -848,6 +949,9 @@ struct boss_woe_mannoroth : public BossAI
     void JustEngagedWith(Unit* who) override
     {
         BossAI::JustEngagedWith(who);
+        if (!me->IsInCombat())
+            return;
+
         Talk(SAY_M_AGGRO, who);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_ENGAGE, me, 1);
         _portalPhase = 0;
@@ -864,16 +968,21 @@ struct boss_woe_mannoroth : public BossAI
 
     void EnterEvadeMode(EvadeReason why) override
     {
+        if (!_EnterEvadeMode(why))
+            return;
+
+        me->AddUnitState(UNIT_STATE_EVADE);
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         summons.DespawnAll();
+        me->RemoveAurasDueToSpell(SPELL_EMBEDDED_BLADE);
         if (Creature* varothen = instance->GetCreature(DATA_VAROTHEN))
         {
             if (!varothen->IsAlive())
                 varothen->Respawn(true);
-            else if (varothen->IsAIEnabled())
-                varothen->AI()->EnterEvadeMode();
+            else if (varothen->IsAIEnabled() && !varothen->IsInEvadeMode())
+                varothen->AI()->EnterEvadeMode(why);
+            _DespawnAtEvade(30, varothen);
         }
-        _EnterEvadeMode(why);
         _DespawnAtEvade();
     }
 
@@ -927,7 +1036,7 @@ struct boss_woe_mannoroth : public BossAI
         }
 
         static uint8 const thresholds[4] = { 85, 70, 60, 50 };
-        if (_portalPhase < 4 && me->HealthBelowPctDamaged(thresholds[_portalPhase], damage))
+        while (_portalPhase < 4 && me->HealthBelowPctDamaged(thresholds[_portalPhase], damage))
         {
             if (_portalPhase == 0)
                 Talk(SAY_M_PORTAL);
@@ -1007,10 +1116,32 @@ struct npc_woe_captain_varothen : public ScriptedAI
 {
     npc_woe_captain_varothen(Creature* creature) : ScriptedAI(creature), _instance(creature->GetInstanceScript()) { }
 
+    void Reset() override
+    {
+        _events.Reset();
+        me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE);
+        me->SetImmuneToPC(false);
+    }
+
     void JustAppeared() override
     {
         me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE);
         me->SetImmuneToPC(false);
+    }
+
+    void EnterEvadeMode(EvadeReason why) override
+    {
+        if (!_EnterEvadeMode(why))
+            return;
+
+        me->AddUnitState(UNIT_STATE_EVADE);
+        Reset();
+        me->GetMotionMaster()->MoveTargetedHome();
+
+        if (_instance)
+            if (Creature* mannoroth = _instance->GetCreature(DATA_MANNOROTH))
+                if (mannoroth->IsAlive() && mannoroth->IsEngaged() && !mannoroth->IsInEvadeMode() && mannoroth->IsAIEnabled())
+                    mannoroth->AI()->EnterEvadeMode(why);
     }
 
     void JustEngagedWith(Unit* who) override
@@ -1102,6 +1233,9 @@ struct go_woe_time_transit_device : public GameObjectAI
 
     bool GossipHello(Player* player) override
     {
+        if (player->IsInCombat())
+            return true;
+
         InstanceScript* instance = me->GetInstanceScript();
         if (!instance)
             return false;
@@ -1119,6 +1253,12 @@ struct go_woe_time_transit_device : public GameObjectAI
 
     bool GossipSelect(Player* player, uint32 /*menuId*/, uint32 gossipListId) override
     {
+        if (player->IsInCombat())
+        {
+            CloseGossipMenuFor(player);
+            return true;
+        }
+
         uint32 const action = player->PlayerTalkClass->GetGossipOptionAction(gossipListId) - GOSSIP_ACTION_INFO_DEF;
         CloseGossipMenuFor(player);
 
@@ -1161,5 +1301,7 @@ void AddSC_instance_well_of_eternity()
     RegisterWellOfEternityCreatureAI(npc_woe_fel_flames);
 
     // Azimov : Appareil de transit temporel
-    RegisterGameObjectAI(WellOfEternity::TimeTransit::go_woe_time_transit_device);
+    // RegisterGameObjectAI met le nom tel quel : sans using, le ScriptName serait « WellOfEternity::TimeTransit::go_… »
+    using namespace WellOfEternity::TimeTransit;
+    RegisterGameObjectAI(go_woe_time_transit_device);
 }
