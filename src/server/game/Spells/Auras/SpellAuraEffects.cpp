@@ -4541,7 +4541,22 @@ void AuraEffect::HandleAuraDummy(AuraApplication const* aurApp, uint8 mode, bool
             if (apply)
                 target->ToPlayer()->AddPetAura(petSpell);
             else
-                target->ToPlayer()->RemovePetAura(petSpell);
+            {
+                // Azimov : only remove the pet aura if no other source of the same spell remains
+                // (e.g. Lien du dompteur given both by the equipped glove and by the Azimov cube).
+                // The removed effect is already unregistered here (HandleEffect), so it is not in the list.
+                bool stillApplied = false;
+                for (AuraEffect const* other : target->GetAuraEffectsByType(SPELL_AURA_DUMMY))
+                {
+                    if (other != this && other->GetId() == GetId() && other->GetEffIndex() == m_effIndex)
+                    {
+                        stillApplied = true;
+                        break;
+                    }
+                }
+                if (!stillApplied)
+                    target->ToPlayer()->RemovePetAura(petSpell);
+            }
         }
     }
 

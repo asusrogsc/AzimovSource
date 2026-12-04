@@ -5,11 +5,12 @@
  *   Azimov.Cube.Gameobject = 1000100   (entrée du gameobject du cube)
  *   Azimov.Cube.HautFait   = 0         (haut fait qui fait apparaître le cube, 0 = toujours visible)
  *   Azimov.Cube.Distance   = 10        (distance max au cube pour extraire / changer un pouvoir, en mètres)
+ *   Azimov.Cube.Cout       = 500       (Puissance Azimov payée par pouvoir extrait, monnaie Azimov.Puissance.MonnaieId)
  *
  * Protocole d'addon (préfixe AZCUBE) :
  *   client -> serveur : AZCUBE_Q (état), AZCUBE_X:<sac>:<case> (extraire), AZCUBE_S:<emplacement 1-3>:<sort|0>
  *   serveur -> client : O (ouvrir), R (début), L:<sort>:<emplacement>:<objet>, B:<sac>:<case>:<objet>:<sort>,
- *                       S:<arme>:<armure>:<bijou>, E (fin), X:<objet>:<sort> (extraction réussie)
+ *                       S:<arme>:<armure>:<bijou>, C:<coût>:<possédé>, E (fin), X:<objet>:<sort>:<coût> (extraction réussie)
  */
 
 #include "AzimovCube.h"
@@ -46,6 +47,8 @@ namespace
     std::atomic<uint32> sEntry{ 1000100 };
     std::atomic<uint32> sAchievement{ 0 };
     std::atomic<uint32> sDistance{ 10 };
+    std::atomic<uint32> sCost{ 500 };
+    std::atomic<uint32> sCurrency{ 900 };
 
     struct CubeData
     {
@@ -234,6 +237,7 @@ namespace
 
             lines.push_back("S:" + std::to_string(data.slots[0]) + ":" + std::to_string(data.slots[1]) + ":" + std::to_string(data.slots[2]));
         }
+        lines.push_back("C:" + std::to_string(sCost.load()) + ":" + std::to_string(player->GetCurrency(sCurrency.load(), false)));
 
         if (open)
             Send(player, "O");
@@ -285,15 +289,26 @@ namespace
             return;
         }
 
+        uint32 const cost = sCost.load();
+        uint32 const currency = sCurrency.load();
+        if (cost && !player->HasCurrency(currency, cost))
+        {
+            std::string text = "Il faut " + std::to_string(cost) + " Puissance Azimov pour extraire ce pouvoir.";
+            Say(player, text.c_str());
+            return;
+        }
+
         player->DestroyItem(bag, slot, true);
+        if (cost)
+            player->ModifyCurrency(currency, -int32(cost));
         {
             std::lock_guard<std::mutex> guard(sLock);
             sPlayers[guid].learned[spell] = entry;
         }
         CharacterDatabase.PExecute("REPLACE INTO character_azimov_cube (guid, spell, item) VALUES (%u, %u, %u)", guid, spell, entry);
-        TC_LOG_INFO("server.azimov", "Cube d'Azimov : %s extrait le pouvoir %u (objet %u détruit)", player->GetName().c_str(), spell, entry);
+        TC_LOG_INFO("server.azimov", "Cube d'Azimov : %s extrait le pouvoir %u (objet %u détruit, %u Puissance)", player->GetName().c_str(), spell, entry, cost);
 
-        Send(player, "X:" + std::to_string(entry) + ":" + std::to_string(spell));
+        Send(player, "X:" + std::to_string(entry) + ":" + std::to_string(spell) + ":" + std::to_string(cost));
         SendState(player, false);
     }
 
@@ -338,6 +353,8 @@ namespace AzimovCube
         sEntry = uint32(sConfigMgr->GetIntDefault("Azimov.Cube.Gameobject", 1000100));
         sAchievement = uint32(sConfigMgr->GetIntDefault("Azimov.Cube.HautFait", 0));
         sDistance = uint32(sConfigMgr->GetIntDefault("Azimov.Cube.Distance", 10));
+        sCost = uint32(std::max(0, sConfigMgr->GetIntDefault("Azimov.Cube.Cout", 500)));
+        sCurrency = uint32(sConfigMgr->GetIntDefault("Azimov.Puissance.MonnaieId", 900));
     }
 
     void LoadPowers()

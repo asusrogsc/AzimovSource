@@ -48,6 +48,13 @@ namespace
 
     void Load()
     {
+        // Table absente = erreur MySQL 1146, que TrinityCore traite en arrêtant le serveur : on vérifie d'abord.
+        if (!WorldDatabase.Query("SHOW TABLES LIKE 'azimov_world_loot'"))
+        {
+            TC_LOG_ERROR("server.loading", ">> Azimov WorldLoot : table azimov_world_loot absente de la base world (exécuter gant_dompteur_niveaux_world.sql), butin du monde désactivé.");
+            return;
+        }
+
         QueryResult result = WorldDatabase.Query("SELECT legendary, class_mask, min_level, item, chance FROM azimov_world_loot WHERE enabled = 1");
         if (!result)
         {
