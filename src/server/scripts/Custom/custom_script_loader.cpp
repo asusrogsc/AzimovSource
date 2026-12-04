@@ -58,6 +58,7 @@ void AddSC_azimov_talents();
 void AddSC_azimov_sujets();
 void AddSC_azimov_zone_repos();
 void AddSC_azimov_cube();
+void AddSC_azimov_appel_meute();
 
 void AddCustomScripts()
 {
@@ -99,4 +100,5 @@ void AddCustomScripts()
 	AddSC_azimov_sujets();
 	AddSC_azimov_zone_repos();
 	AddSC_azimov_cube();
+	AddSC_azimov_appel_meute();
 }
