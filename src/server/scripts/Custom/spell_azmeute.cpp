@@ -16,7 +16,10 @@
  *     qui modifient vitesse d'attaque, hâte, critique, toucher, expertise, dégâts infligés / subis,
  *     esquive, soins reçus et vitesse de course sont recopiées (même valeur, mêmes charges, même durée),
  *     dont la Hâte du dompteur (gants, 45 %) et les buffs de talents du chasseur.
- *     Vie, armure, puissance d'attaque et dégâts ne passent pas par là : CopierStats copie déjà les totaux.
+ *     Vie, armure, puissance d'attaque et dégâts ne passent pas par là : CopierStats copie déjà les totaux ;
+ *   - compteurs de dégâts (Skada, Recount...) : le serveur envoie l'événement « invocation » du journal de combat
+ *     (SPELL_SUMMON, chasseur -> second familier, sort 1000113) après l'apparition puis toutes les 60 s,
+ *     pour que ses dégâts soient comptés avec ceux du chasseur, même après un /reload.
  *
  * Spell.dbc (client + serveur) : sort passif, APPLY_AURA 226 (PERIODIC_DUMMY), période 1000 ms.
  * Lien : spell_script_names (1000113, 'spell_azimov_appel_meute').
@@ -38,6 +41,7 @@
 #include "SpellMgr.h"
 #include "SpellScript.h"
 #include "TemporarySummon.h"
+#include "WorldPacket.h"
 #include <cmath>
 #include <set>
 
@@ -50,6 +54,21 @@ namespace AzMeute
     constexpr float  DIST_TELEPORT     = 60.0f;   // trop loin du chasseur : il le rejoint
     constexpr uint32 RECHARGE_ATTAQUE  = 3000;    // attaque de base toutes les 3 s
     constexpr bool   ECURIE_D_ABORD    = true;    // false = prendre d'abord les familiers actifs 1 à 5
+    constexpr uint32 SPELL_EFFECT_INVOCATION = 28; // SPELL_EFFECT_SUMMON : produit SPELL_SUMMON dans le journal de combat
+    constexpr uint32 ANNONCE_MS        = 60000;   // renvoi périodique (Skada perd ses liens au /reload)
+
+    // Journal de combat : « <chasseur> invoque <second familier> » (format de Spell::SendLogExecute)
+    void AnnoncerInvocation(Player* player, Creature* second, uint32 spellId)
+    {
+        WorldPacket data(SMSG_SPELLLOGEXECUTE, 8 + 4 + 4 + 4 + 4 + 8);
+        data << player->GetPackGUID();
+        data << uint32(spellId);
+        data << uint32(1);                        // nombre d'effets
+        data << uint32(SPELL_EFFECT_INVOCATION);
+        data << uint32(1);                        // nombre de cibles
+        data << second->GetPackGUID();
+        player->SendMessageToSet(&data, true);
+    }
 
     // Attaques de base des familiers de chasseur (une par famille)
     constexpr uint32 SPELL_GRIFFE      = 16827;
@@ -453,6 +472,8 @@ class spell_azimov_appel_meute : public AuraScript
         summon->SetFaction(player->GetFaction());
         if (data->DisplayId)
             summon->SetDisplayId(data->DisplayId, true);
+        if (summon->GetCreatorGUID().IsEmpty())
+            summon->SetCreatorGUID(player->GetGUID()); // « créé par » : le client le classe parmi les créatures du chasseur
 
         AzMeute::CopierStats(summon, principal, pct);
         summon->SetFullHealth();
@@ -460,6 +481,7 @@ class spell_azimov_appel_meute : public AuraScript
 
         _second = summon->GetGUID();
         _petId = data->PetId;
+        _annonce = 0; // annonce au tic suivant, une fois la créature connue du client
     }
 
     void HandlePeriodic(AuraEffect const* aurEff)
@@ -505,7 +527,17 @@ class spell_azimov_appel_meute : public AuraScript
 
         // Déjà là, et toujours le bon familier (l'écurie a pu être réorganisée)
         if (second && second->GetMap() == player->GetMap() && _petId == data->PetId)
+        {
+            uint32 period = std::max<uint32>(1, uint32(aurEff->GetPeriod()));
+            if (_annonce <= period)
+            {
+                AzMeute::AnnoncerInvocation(player, second, GetId());
+                _annonce = AzMeute::ANNONCE_MS;
+            }
+            else
+                _annonce -= period;
             return;
+        }
 
         Renvoyer();
         Invoquer(player, principal, data, pct);
@@ -525,6 +557,7 @@ class spell_azimov_appel_meute : public AuraScript
     ObjectGuid _second;
     uint32 _petId = 0;
     uint32 _retour = 0;
+    uint32 _annonce = 0;
 };
 
 void AddSC_azimov_appel_meute()
