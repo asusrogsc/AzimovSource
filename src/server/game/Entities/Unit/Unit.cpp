@@ -6562,6 +6562,11 @@ float Unit::SpellDamagePctDone(Unit* victim, SpellInfo const* spellProto, Damage
             break;
     }
 
+    // Azimov : L'anneau de l'agonie (sort 1002612, porté ou extrait au cube) : +X % aux dégâts des effets périodiques du joueur
+    if (damagetype == DOT && GetTypeId() == TYPEID_PLAYER)
+        if (AuraEffect const* agonie = GetAuraEffect(1002612, EFFECT_0))
+            AddPct(DoneTotalMod, agonie->GetAmount());
+
     return DoneTotalMod;
 }
 
