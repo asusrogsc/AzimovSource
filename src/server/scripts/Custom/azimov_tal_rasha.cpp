@@ -8,9 +8,10 @@
  *     la charge qui expire le plus tôt.
  *
  *   Cape, sort passif 1002625 « Pluie de comètes » :
- *     au premier sort d'une école sur une cible hostile, une comète de cette école (1002626-1002631)
- *     tombe sur la cible et touche les ennemis à 5 m : 150 % de la puissance des sorts de l'école
- *     ou de la puissance d'attaque (la plus haute). Une recharge de 10 s par école.
+ *     au premier sort d'une école sur une cible hostile, une comète de cette école tombe sur la cible :
+ *     visuel tout de suite (1002632-1002637 : météorite + cratère, chute de 1 s dans le modèle), puis
+ *     dégâts à l'impact, 1 s après (1002626-1002631) aux ennemis à 10 m : 150 % de la puissance des sorts
+ *     de l'école ou de la puissance d'attaque (la plus haute). Une recharge de 10 s par école.
  *
  * Les sorts lancés par ce script sont déclenchés : ils ne comptent pas eux-mêmes (pas de boucle).
  */
@@ -34,6 +35,9 @@ namespace AzTalRasha
     constexpr uint8  CHARGES_MAX         = 4;
     constexpr float  COEF_COMETE         = 1.5f;
     constexpr uint32 RECHARGE_COMETE_S   = 10;
+
+    constexpr uint32 DECALAGE_VISUEL     = 6;      // visuel de la comète = sort de dégâts + 6
+    constexpr Milliseconds CHUTE         = 1000ms; // durée de la chute dans l'animation du cratère
 
     struct Ecole { SpellSchoolMask mask; uint32 charge; uint32 comete; };
     // Feu, Givre, Nature, Arcane, Ombre, Sacré
@@ -88,7 +92,15 @@ namespace AzTalRasha
         puissance = std::max(puissance, player->GetTotalAttackPowerValue(RANGED_ATTACK));
         int32 degats = std::max<int32>(int32(puissance * COEF_COMETE), int32(player->getLevel()) * 3);
 
-        player->CastSpell(cible->GetPosition(), ecole.comete, CastSpellExtraArgs(TRIGGERED_FULL_MASK).AddSpellBP0(degats));
+        Position const point = cible->GetPosition();
+        uint32 const comete = ecole.comete;
+        player->CastSpell(point, comete + DECALAGE_VISUEL, true);
+        // les dégâts tombent à l'impact de la météorite (l'événement disparaît avec le joueur s'il se déconnecte)
+        player->m_Events.AddEventAtOffset([player, point, comete, degats]()
+        {
+            if (player->IsInWorld())
+                player->CastSpell(point, comete, CastSpellExtraArgs(TRIGGERED_FULL_MASK).AddSpellBP0(degats));
+        }, CHUTE);
         player->GetSpellHistory()->AddCooldown(ecole.comete, 0, std::chrono::seconds(RECHARGE_COMETE_S));
     }
 }
