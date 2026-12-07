@@ -4,7 +4,7 @@
  *
  * Contenu :
  *  - PNJ "Portail du Manastorm" (gossip) : choix du palier, records, boutique
- *  - InstanceScript sur une instance existante (par défaut : Gouffre de Ragefeu, map 389)
+ *  - InstanceScript sur sa propre carte 1403 (copie du Gouffre de Ragefeu : même terrain, instance séparée)
  *  - Vagues de monstres + boss, mis à l'échelle selon le palier, le niveau et la taille du groupe
  *  - Récompenses : XP, or, monnaie, équipement adapté au niveau et à la classe
  *  - Records par mode (solo / duo / trio / groupe) stockés dans la base characters
@@ -48,7 +48,9 @@ namespace Manastorm
 // ---------------------------------------------------------------------------
 // Configuration (à adapter à ton serveur)
 // ---------------------------------------------------------------------------
-constexpr uint32 MAP_ID              = 389;      // Gouffre de Ragefeu. Doit correspondre au SQL (instance_template)
+constexpr uint32 MAP_ID              = 1403;     // Manastorm : copie de la carte du Gouffre de Ragefeu (Map.dbc 1403, même dossier OrgrimmarInstance).
+                                                 // Doit correspondre au SQL (instance_template). Le vrai Gouffre de Ragefeu (389) reste intact.
+constexpr uint32 SOURCE_MAP_ID       = 389;      // carte d'origine : on reprend le point d'entrée de son areatrigger_teleport (même géométrie)
 constexpr char const* INSTANCE_SCRIPT_NAME = "instance_manastorm";
 
 // Position du centre de l'arène dans l'instance.
@@ -726,7 +728,7 @@ public:
             Position pos;
             if (USE_CUSTOM_ARENA)
                 pos.Relocate(ARENA_X, ARENA_Y, ARENA_Z, ARENA_O);
-            else if (AreaTriggerStruct const* entrance = sObjectMgr->GetMapEntranceTrigger(MAP_ID))
+            else if (AreaTriggerStruct const* entrance = sObjectMgr->GetMapEntranceTrigger(SOURCE_MAP_ID))
                 pos.Relocate(entrance->target_X, entrance->target_Y, entrance->target_Z, entrance->target_Orientation);
             else
             {
@@ -1280,7 +1282,7 @@ struct npc_manastorm_portalAI : public ScriptedAI
                 return;
             }
 
-            AreaTriggerStruct const* entrance = sObjectMgr->GetMapEntranceTrigger(MAP_ID);
+            AreaTriggerStruct const* entrance = sObjectMgr->GetMapEntranceTrigger(SOURCE_MAP_ID);
             if (!entrance)
             {
                 Say(player, "Erreur : point d'entrée de l'instance introuvable (areatrigger_teleport).");
@@ -1303,7 +1305,7 @@ struct npc_manastorm_portalAI : public ScriptedAI
                 }
                 sManastorm->SetOrigin(member->GetGUID(), WorldLocation(member->GetMapId(), member->GetPosition()));
                 Say(member, Trinity::StringFormat("Ouverture du Manastorm, palier %u (%s)...", tier, ModeName(mode)));
-                member->TeleportTo(entrance->target_mapId, entrance->target_X, entrance->target_Y, entrance->target_Z, entrance->target_Orientation);
+                member->TeleportTo(MAP_ID, entrance->target_X, entrance->target_Y, entrance->target_Z, entrance->target_Orientation);
             }
         }
     }
