@@ -1,0 +1,141 @@
+/*
+ * Azimov - légendaires « élémentaires » (inspirés du Tal Rasha de Diablo 3)
+ *
+ *   Amulette, sort passif 1002618 « Convergence des éléments » :
+ *     chaque sort lancé par le joueur (pas un effet déclenché, pas un passif) d'une école magique
+ *     (Feu, Givre, Nature, Arcane, Ombre, Sacré) pose ou rafraîchit la charge de cette école :
+ *     1002619-1002624, +5 % de dégâts chacune, 8 s. 4 charges au maximum : une 5e école remplace
+ *     la charge qui expire le plus tôt.
+ *
+ *   Cape, sort passif 1002625 « Pluie de comètes » :
+ *     au premier sort d'une école sur une cible hostile, une comète de cette école (1002626-1002631)
+ *     tombe sur la cible et touche les ennemis à 5 m : 150 % de la puissance des sorts de l'école
+ *     ou de la puissance d'attaque (la plus haute). Une recharge de 10 s par école.
+ *
+ * Les sorts lancés par ce script sont déclenchés : ils ne comptent pas eux-mêmes (pas de boucle).
+ */
+
+#include "ScriptMgr.h"
+#include "Player.h"
+#include "Spell.h"
+#include "SpellAuras.h"
+#include "SpellHistory.h"
+#include "SpellInfo.h"
+#include <array>
+#include <chrono>
+
+namespace AzTalRasha
+{
+    constexpr uint32 SPELL_CONVERGENCE   = 1002618;
+    constexpr uint32 SPELL_COMETES       = 1002625;
+    constexpr uint32 PREMIER_SORT_AZIMOV = 1002612;   // sorts des légendaires Azimov : ignorés
+    constexpr uint32 DERNIER_SORT_AZIMOV = 1002640;
+    constexpr int32  DUREE_CHARGE_MS     = 8000;
+    constexpr uint8  CHARGES_MAX         = 4;
+    constexpr float  COEF_COMETE         = 1.5f;
+    constexpr uint32 RECHARGE_COMETE_S   = 10;
+
+    struct Ecole { SpellSchoolMask mask; uint32 charge; uint32 comete; };
+    // Feu, Givre, Nature, Arcane, Ombre, Sacré
+    constexpr std::array<Ecole, 6> ECOLES = {{
+        { SPELL_SCHOOL_MASK_FIRE,   1002619, 1002626 },
+        { SPELL_SCHOOL_MASK_FROST,  1002620, 1002627 },
+        { SPELL_SCHOOL_MASK_NATURE, 1002621, 1002628 },
+        { SPELL_SCHOOL_MASK_ARCANE, 1002622, 1002629 },
+        { SPELL_SCHOOL_MASK_SHADOW, 1002623, 1002630 },
+        { SPELL_SCHOOL_MASK_HOLY,   1002624, 1002631 },
+    }};
+
+    void Charger(Player* player, Ecole const& ecole)
+    {
+        if (Aura* aura = player->GetAura(ecole.charge))
+        {
+            aura->SetMaxDuration(DUREE_CHARGE_MS);
+            aura->SetDuration(DUREE_CHARGE_MS);
+            aura->SetNeedClientUpdateForTargets();
+            return;
+        }
+
+        // 4 charges déjà actives : on retire celle qui expire le plus tôt
+        uint8 actives = 0;
+        Aura* plusAncienne = nullptr;
+        for (Ecole const& e : ECOLES)
+            if (Aura* a = player->GetAura(e.charge))
+            {
+                ++actives;
+                if (!plusAncienne || a->GetDuration() < plusAncienne->GetDuration())
+                    plusAncienne = a;
+            }
+        if (actives >= CHARGES_MAX && plusAncienne)
+            plusAncienne->Remove();
+
+        player->CastSpell(player, ecole.charge, true);
+        if (Aura* aura = player->GetAura(ecole.charge))
+        {
+            aura->SetMaxDuration(DUREE_CHARGE_MS);
+            aura->SetDuration(DUREE_CHARGE_MS);
+            aura->SetNeedClientUpdateForTargets();
+        }
+    }
+
+    void Comete(Player* player, Unit* cible, Ecole const& ecole)
+    {
+        if (player->GetSpellHistory()->HasCooldown(ecole.comete))
+            return;
+
+        float puissance = float(player->SpellBaseDamageBonusDone(ecole.mask));
+        puissance = std::max(puissance, player->GetTotalAttackPowerValue(BASE_ATTACK));
+        puissance = std::max(puissance, player->GetTotalAttackPowerValue(RANGED_ATTACK));
+        int32 degats = std::max<int32>(int32(puissance * COEF_COMETE), int32(player->getLevel()) * 3);
+
+        player->CastSpell(cible->GetPosition(), ecole.comete, CastSpellExtraArgs(TRIGGERED_FULL_MASK).AddSpellBP0(degats));
+        player->GetSpellHistory()->AddCooldown(ecole.comete, 0, std::chrono::seconds(RECHARGE_COMETE_S));
+    }
+}
+
+class azimov_tal_rasha_player : public PlayerScript
+{
+public:
+    azimov_tal_rasha_player() : PlayerScript("azimov_tal_rasha_player") { }
+
+    void OnSpellCast(Player* player, Spell* spell, bool /*skipCheck*/) override
+    {
+        using namespace AzTalRasha;
+        SpellInfo const* info = spell->GetSpellInfo();
+        if (!info || spell->IsTriggered() || info->IsPassive())
+            return;
+        if (info->Id >= PREMIER_SORT_AZIMOV && info->Id <= DERNIER_SORT_AZIMOV)
+            return;
+
+        bool convergence = player->HasAura(SPELL_CONVERGENCE);
+        bool cometes = player->HasAura(SPELL_COMETES);
+        if (!convergence && !cometes)
+            return;
+
+        uint32 const ecoles = uint32(info->GetSchoolMask());
+        Unit* cible = nullptr;
+        if (cometes)
+        {
+            cible = spell->m_targets.GetUnitTarget();
+            if (!cible || !player->IsValidAttackTarget(cible))
+                cible = player->GetSelectedUnit();
+            if (cible && (!cible->IsAlive() || !player->IsValidAttackTarget(cible)))
+                cible = nullptr;
+        }
+
+        for (Ecole const& ecole : ECOLES)
+        {
+            if (!(ecoles & ecole.mask))
+                continue;
+            if (convergence)
+                Charger(player, ecole);
+            if (cible)
+                Comete(player, cible, ecole);
+        }
+    }
+};
+
+void AddSC_azimov_tal_rasha()
+{
+    new azimov_tal_rasha_player();
+}
