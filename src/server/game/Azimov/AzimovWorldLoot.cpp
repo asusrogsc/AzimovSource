@@ -5,6 +5,9 @@
  *   Azimov.WorldLoot.Chance = 0.01   (chance de loot en pourcent par monstre, pour chaque légendaire)
  *   Azimov.WorldLoot.Chance.Qualite8 = 0   (chance propre aux objets de qualité 8 ; absent ou -1 = Azimov.WorldLoot.Chance)
  *   (même principe pour n'importe quelle qualité : Azimov.WorldLoot.Chance.Qualite5, .Qualite9...)
+ *   Azimov.WorldLoot.Chance.Avant85 = -1   (chance des versions de niveau 10 à 80 ; absent ou -1 = Azimov.WorldLoot.Chance)
+ *   Azimov.WorldLoot.Chance.Niveau85 = -1  (chance des versions de niveau 85 ; absent ou -1 = Azimov.WorldLoot.Chance)
+ * Priorité : colonne chance de la table > Chance.Qualite<N> > Chance.Avant85 / Chance.Niveau85 > Chance.
  * La colonne chance de la table remplace cette valeur pour un légendaire si elle est > 0 (0 = valeur du .conf).
  * Lu à chaque monstre : « .reload config » suffit après un changement du .conf.
  *
@@ -148,9 +151,10 @@ void AzimovWorldLoot::OnLootGenerated(Creature* creature, Player* looter)
         float chance = target.second->chance;
         if (chance <= 0.0f)
         {
-            // taux propre à la qualité de l'objet si le .conf en donne un, sinon taux général
+            // taux propre à la qualité de l'objet, sinon à la tranche (avant 85 / 85), sinon taux général
             float const qualityChance = sConfigMgr->GetFloatDefault("Azimov.WorldLoot.Chance.Qualite" + std::to_string(target.second->quality), -1.0f);
-            chance = qualityChance >= 0.0f ? qualityChance : confChance;
+            float const levelChance = sConfigMgr->GetFloatDefault(target.second->minLevel >= 85 ? "Azimov.WorldLoot.Chance.Niveau85" : "Azimov.WorldLoot.Chance.Avant85", -1.0f);
+            chance = qualityChance >= 0.0f ? qualityChance : (levelChance >= 0.0f ? levelChance : confChance);
         }
         if (chance <= 0.0f || !roll_chance_f(chance))
             continue;
