@@ -236,8 +236,8 @@ uint32 ItemTemplate::GetStatValue(uint32 index, Player const* owner /*= nullptr*
 
 uint32 ItemTemplate::GetEffectiveArmor(Player const* owner) const
 {
-    if (GetQuality() > ITEM_QUALITY_ARTIFACT)
-        return 0;
+    // Azimov : les qualités custom (8 = rouge Azimov) utilisent les valeurs de la qualité légendaire
+    uint32 const qualite = GetQuality() > ITEM_QUALITY_ARTIFACT ? uint32(ITEM_QUALITY_LEGENDARY) : GetQuality();
 
     uint32 level = GetBaseItemLevel();
     if (owner)
@@ -265,21 +265,23 @@ uint32 ItemTemplate::GetEffectiveArmor(Player const* owner) const
         if (GetSubClass() < ITEM_SUBCLASS_ARMOR_CLOTH || GetSubClass() > ITEM_SUBCLASS_ARMOR_PLATE)
             return 0;
 
-        return uint32(armorQuality->Qualitymod[GetQuality()] * armorTotal->Value[GetSubClass() - ITEM_SUBCLASS_ARMOR_CLOTH] * location->Value[GetSubClass() - ITEM_SUBCLASS_ARMOR_CLOTH] + 0.5f);
+        return uint32(armorQuality->Qualitymod[qualite] * armorTotal->Value[GetSubClass() - ITEM_SUBCLASS_ARMOR_CLOTH] * location->Value[GetSubClass() - ITEM_SUBCLASS_ARMOR_CLOTH] + 0.5f);
     }
 
     ItemArmorShieldEntry const* shield = sItemArmorShieldStore.LookupEntry(level);
     if (!shield)
         return 0;
 
-    return uint32(shield->Quality[GetQuality()] + 0.5f);
+    return uint32(shield->Quality[qualite] + 0.5f);
 }
 
 bool ItemTemplate::GetWeaponDamage(Player const* owner, float& minValue, float& maxValue, float& dps) const
 {
     minValue = maxValue = 0.0f;
-    if (GetClass() != ITEM_CLASS_WEAPON || GetQuality() > ITEM_QUALITY_ARTIFACT)
+    if (GetClass() != ITEM_CLASS_WEAPON)
         return false;
+    // Azimov : les qualités custom (8 = rouge Azimov) utilisent les valeurs de la qualité légendaire
+    uint32 const qualite = GetQuality() > ITEM_QUALITY_ARTIFACT ? uint32(ITEM_QUALITY_LEGENDARY) : GetQuality();
 
     uint32 level = GetBaseItemLevel();
     if (owner)
@@ -341,9 +343,9 @@ bool ItemTemplate::GetWeaponDamage(Player const* owner, float& minValue, float& 
     if (!damageInfo)
         return false;
 
-    dps = damageInfo->Quality[GetQuality()];
+    dps = damageInfo->Quality[qualite];
 
-    float avgDamage = GetDelay() * damageInfo->Quality[GetQuality()] * 0.001f;
+    float avgDamage = GetDelay() * damageInfo->Quality[qualite] * 0.001f;
     float scaled_stat = std::floor((GetStatScalingFactor() * 0.5f + 1.f) * avgDamage + 0.5f);
     if (GetDelay() && GetArmorDamageModifier() != 0.f)
     {

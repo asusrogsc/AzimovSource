@@ -17,6 +17,9 @@
  *     5 comètes au lieu d'une, chacune à 30 % des dégâts de base +20 % (soit 1,8 fois une comète),
  *     une toutes les 0,4 s, la 1re sur la cible et les autres au hasard à 6 m autour.
  *
+ *   Bâton, sort passif 1002656 « Bâton des comètes » (avec la cape) : recharge des comètes 7,5 s au lieu
+ *     de 10 s (-25 %), dégâts des comètes +30 % (s'additionne aux +20 % du casque).
+ *
  * Les sorts lancés par ce script sont déclenchés : ils ne comptent pas eux-mêmes (pas de boucle).
  */
 
@@ -42,7 +45,11 @@ namespace AzTalRasha
 
     constexpr uint32 SPELL_CASQUE        = 1002655;
     constexpr uint8  COMETES_CASQUE      = 5;
-    constexpr float  COEF_CASQUE         = 0.30f * 1.20f; // 30 % de l'effet de base, +20 % de dégâts
+    constexpr float  PART_CASQUE         = 0.30f;  // chaque comète du casque = 30 % de l'effet de base
+    constexpr float  BONUS_CASQUE        = 0.20f;  // +20 % de dégâts
+    constexpr uint32 SPELL_BATON         = 1002656;
+    constexpr float  BONUS_BATON         = 0.30f;  // +30 % de dégâts (additif avec le casque)
+    constexpr Milliseconds RECHARGE_BATON = 7500ms; // 10 s - 25 %
     constexpr float  RAYON_PLUIE         = 6.0f;
     constexpr Milliseconds ECART_PLUIE   = 400ms;
     constexpr uint32 DECALAGE_VISUEL     = 6;      // visuel de la comète = sort de dégâts + 6
@@ -103,9 +110,10 @@ namespace AzTalRasha
 
         uint32 const comete = ecole.comete;
         bool const pluie = player->HasAura(SPELL_CASQUE);
+        bool const baton = player->HasAura(SPELL_BATON);
         uint8 const nombre = pluie ? COMETES_CASQUE : 1;
-        if (pluie)
-            degats = std::max<int32>(1, int32(degats * COEF_CASQUE));
+        float const bonus = 1.0f + (pluie ? BONUS_CASQUE : 0.0f) + (baton ? BONUS_BATON : 0.0f);
+        degats = std::max<int32>(1, int32(degats * (pluie ? PART_CASQUE : 1.0f) * bonus));
 
         for (uint8 i = 0; i < nombre; ++i)
         {
@@ -128,7 +136,7 @@ namespace AzTalRasha
             else
                 player->m_Events.AddEventAtOffset(decltype(chute)(chute), depart);
         }
-        player->GetSpellHistory()->AddCooldown(ecole.comete, 0, std::chrono::seconds(RECHARGE_COMETE_S));
+        player->GetSpellHistory()->AddCooldown(ecole.comete, 0, baton ? RECHARGE_BATON : Milliseconds(std::chrono::seconds(RECHARGE_COMETE_S)));
     }
 }
 
