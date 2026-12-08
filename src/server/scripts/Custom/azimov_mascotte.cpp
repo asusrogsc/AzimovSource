@@ -2,6 +2,9 @@
  * Azimov - Mascotte de services (creature_template 1000025, ScriptName npc_azimov_mascotte)
  * Menu à icônes : capitale Azimov (map 1400), capitales de la faction + cités neutres,
  * réparation directe, banque (+ banque de bataillon), marchand.
+ * Ramassage de l'or : la mascotte court jusqu'aux cadavres que son maître a le droit de fouiller
+ * (25 m autour de lui) et lui rapporte l'or (partagé avec le groupe comme une fouille normale).
+ * Les objets restent sur le cadavre.
  */
 
 #include "ScriptMgr.h"
@@ -13,6 +16,17 @@
 #include "Chat.h"
 #include "TemporarySummon.h"
 #include "Map.h"
+#include "Group.h"
+#include "ObjectAccessor.h"
+#include "Guild.h"
+#include "GuildMgr.h"
+#include "Loot.h"
+#include "LootPackets.h"
+#include "MotionMaster.h"
+#include "CellImpl.h"
+#include "GridNotifiers.h"
+#include "GridNotifiersImpl.h"
+#include <list>
 #include <string>
 
 namespace
@@ -113,11 +127,151 @@ namespace
     }
 }
 
+// cadavres de créatures à portée du maître
+struct CadavresProches
+{
+    CadavresProches(WorldObject const* centre, float portee) : _centre(centre), _portee(portee) { }
+    bool operator()(Creature* c) const { return !c->IsAlive() && _centre->IsWithinDistInMap(c, _portee); }
+    WorldObject const* _centre;
+    float _portee;
+};
+
 struct npc_azimov_mascotte : public ScriptedAI
 {
     npc_azimov_mascotte(Creature* creature) : ScriptedAI(creature) { }
 
-    void UpdateAI(uint32 /*diff*/) override { }
+    // ---------- ramassage de l'or ----------
+    static constexpr uint32 POINT_CADAVRE      = 1;
+    static constexpr uint32 PERIODE_RECHERCHE  = 1000;
+    static constexpr float  PORTEE_RECHERCHE   = 25.0f;
+    static constexpr uint32 DELAI_MAX_COURSE   = 6000;
+
+    ObjectGuid _cadavre;
+    uint32 _recherche = PERIODE_RECHERCHE;
+    uint32 _course = 0;
+
+    Player* Maitre() const
+    {
+        if (TempSummon const* summon = me->ToTempSummon())
+            return ObjectAccessor::GetPlayer(*me, summon->GetSummonerGUID());
+        return nullptr;
+    }
+
+    static bool OrRamassable(Player* maitre, Creature* c)
+    {
+        return c && !c->IsAlive() && c->loot.loot_type == LOOT_CORPSE && c->loot.gold > 0
+            && c->HasFlag(UNIT_DYNAMIC_FLAGS, UNIT_DYNFLAG_LOOTABLE) && maitre->isAllowedToLoot(c);
+    }
+
+    void Revenir(Player* maitre)
+    {
+        _cadavre.Clear();
+        _course = 0;
+        if (maitre)
+            me->FollowTarget(maitre);
+    }
+
+    void DonnerOr(Player* maitre, Creature* cadavre)
+    {
+        Loot* loot = &cadavre->loot;
+        loot->NotifyMoneyRemoved();
+
+        std::vector<Player*> proches;
+        if (Group* group = maitre->GetGroup())
+        {
+            for (GroupReference* itr = group->GetFirstMember(); itr != nullptr; itr = itr->next())
+                if (Player* membre = itr->GetSource())
+                    if (maitre->IsAtGroupRewardDistance(membre))
+                        proches.push_back(membre);
+        }
+        if (proches.empty())
+            proches.push_back(maitre);
+
+        uint32 const part = uint32(loot->gold / proches.size());
+        for (Player* p : proches)
+        {
+            uint32 const gain = AzimovMoneyGain ? AzimovMoneyGain(p, part) : part; // bonus d'or du Prestige
+            p->ModifyMoney(gain);
+            p->UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_LOOT_MONEY, gain);
+            if (Guild* guild = sGuildMgr->GetGuildById(p->GetGuildId()))
+                if (uint32 guildGold = CalculatePct(gain, p->GetTotalAuraModifier(SPELL_AURA_DEPOSIT_BONUS_MONEY_IN_GUILD_BANK_ON_LOOT)))
+                    guild->HandleMemberDepositMoney(p->GetSession(), guildGold, true);
+
+            WorldPackets::Loot::LootMoneyNotify packet;
+            packet.Money = gain;
+            packet.SoleLooter = proches.size() <= 1;
+            p->SendDirectMessage(packet.Write());
+        }
+        loot->gold = 0;
+
+        // plus rien sur le cadavre : il n'est plus fouillable (comme après une fouille complète)
+        if (loot->isLooted())
+        {
+            cadavre->RemoveFlag(UNIT_DYNAMIC_FLAGS, UNIT_DYNFLAG_LOOTABLE);
+            cadavre->AllLootRemovedFromCorpse();
+            loot->clear();
+        }
+        else
+            cadavre->ForceValuesUpdateAtIndex(UNIT_DYNAMIC_FLAGS);
+
+        me->HandleEmoteCommand(EMOTE_ONESHOT_LOOT);
+    }
+
+    void MovementInform(uint32 type, uint32 id) override
+    {
+        if (type != POINT_MOTION_TYPE || id != POINT_CADAVRE)
+            return;
+        Player* maitre = Maitre();
+        Creature* cadavre = _cadavre ? ObjectAccessor::GetCreature(*me, _cadavre) : nullptr;
+        if (maitre && OrRamassable(maitre, cadavre))
+            DonnerOr(maitre, cadavre);
+        Revenir(maitre);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        Player* maitre = Maitre();
+        if (!maitre || !maitre->IsInWorld() || maitre->GetMap() != me->GetMap())
+            return;
+
+        // course en cours : abandon si trop longue ou si le cadavre n'a plus d'or
+        if (_cadavre)
+        {
+            _course += diff;
+            Creature* cadavre = ObjectAccessor::GetCreature(*me, _cadavre);
+            if (_course > DELAI_MAX_COURSE || !OrRamassable(maitre, cadavre))
+                Revenir(maitre);
+            return;
+        }
+
+        if (_recherche > diff)
+        {
+            _recherche -= diff;
+            return;
+        }
+        _recherche = PERIODE_RECHERCHE;
+
+        if (!maitre->IsAlive() || maitre->IsInFlight())
+            return;
+
+        std::list<Creature*> morts;
+        CadavresProches check(maitre, PORTEE_RECHERCHE);
+        Trinity::CreatureListSearcher<CadavresProches> searcher(maitre, morts, check);
+        Cell::VisitGridObjects(maitre, searcher, PORTEE_RECHERCHE);
+
+        Creature* cible = nullptr;
+        for (Creature* c : morts)
+            if (OrRamassable(maitre, c) && (!cible || me->GetExactDist(c) < me->GetExactDist(cible)))
+                cible = c;
+        if (!cible)
+            return;
+
+        _cadavre = cible->GetGUID();
+        _course = 0;
+        Position point = cible->GetPosition();
+        me->GetMotionMaster()->Clear();
+        me->GetMotionMaster()->MovePoint(POINT_CADAVRE, point, true, me->GetSpeed(MOVE_RUN) * 1.5f);
+    }
 
     bool IsOwner(Player* player) const
     {
