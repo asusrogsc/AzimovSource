@@ -62,6 +62,7 @@ void AddSC_azimov_appel_meute();
 void AddSC_azimov_mascotte();
 void AddSC_azimov_cape_camouflage();
 void AddSC_azimov_tal_rasha();
+void AddSC_azimov_conclave();
 
 void AddCustomScripts()
 {
@@ -107,4 +108,5 @@ void AddCustomScripts()
 	AddSC_azimov_mascotte();
 	AddSC_azimov_cape_camouflage();
 	AddSC_azimov_tal_rasha();
+	AddSC_azimov_conclave();
 }
