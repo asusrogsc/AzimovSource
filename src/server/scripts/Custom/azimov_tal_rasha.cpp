@@ -13,6 +13,10 @@
  *     dégâts à l'impact, 1 s après (1002626-1002631) aux ennemis à 10 m : 150 % de la puissance des sorts
  *     de l'école ou de la puissance d'attaque (la plus haute). Une recharge de 10 s par école.
  *
+ *   Casque, sort passif 1002655 « Pluie de comètes torrentielle » (avec la cape) :
+ *     5 comètes au lieu d'une, chacune à 30 % des dégâts de base +20 % (soit 1,8 fois une comète),
+ *     une toutes les 0,4 s, la 1re sur la cible et les autres au hasard à 6 m autour.
+ *
  * Les sorts lancés par ce script sont déclenchés : ils ne comptent pas eux-mêmes (pas de boucle).
  */
 
@@ -36,6 +40,11 @@ namespace AzTalRasha
     constexpr float  COEF_COMETE         = 1.5f;
     constexpr uint32 RECHARGE_COMETE_S   = 10;
 
+    constexpr uint32 SPELL_CASQUE        = 1002655;
+    constexpr uint8  COMETES_CASQUE      = 5;
+    constexpr float  COEF_CASQUE         = 0.30f * 1.20f; // 30 % de l'effet de base, +20 % de dégâts
+    constexpr float  RAYON_PLUIE         = 6.0f;
+    constexpr Milliseconds ECART_PLUIE   = 400ms;
     constexpr uint32 DECALAGE_VISUEL     = 6;      // visuel de la comète = sort de dégâts + 6
     constexpr Milliseconds CHUTE         = 1000ms; // durée de la chute dans l'animation du cratère
 
@@ -92,15 +101,33 @@ namespace AzTalRasha
         puissance = std::max(puissance, player->GetTotalAttackPowerValue(RANGED_ATTACK));
         int32 degats = std::max<int32>(int32(puissance * COEF_COMETE), int32(player->getLevel()) * 3);
 
-        Position const point = cible->GetPosition();
         uint32 const comete = ecole.comete;
-        player->CastSpell(point, comete + DECALAGE_VISUEL, true);
-        // les dégâts tombent à l'impact de la météorite (l'événement disparaît avec le joueur s'il se déconnecte)
-        player->m_Events.AddEventAtOffset([player, point, comete, degats]()
+        bool const pluie = player->HasAura(SPELL_CASQUE);
+        uint8 const nombre = pluie ? COMETES_CASQUE : 1;
+        if (pluie)
+            degats = std::max<int32>(1, int32(degats * COEF_CASQUE));
+
+        for (uint8 i = 0; i < nombre; ++i)
         {
-            if (player->IsInWorld())
-                player->CastSpell(point, comete, CastSpellExtraArgs(TRIGGERED_FULL_MASK).AddSpellBP0(degats));
-        }, CHUTE);
+            Position const point = i == 0 ? cible->GetPosition() : cible->GetRandomNearPosition(RAYON_PLUIE);
+            Milliseconds const depart = ECART_PLUIE * i;
+            // visuel au départ de la chute, dégâts à l'impact (les événements disparaissent avec le joueur)
+            auto chute = [player, point, comete, degats]()
+            {
+                if (!player->IsInWorld())
+                    return;
+                player->CastSpell(point, comete + DECALAGE_VISUEL, true);
+                player->m_Events.AddEventAtOffset([player, point, comete, degats]()
+                {
+                    if (player->IsInWorld())
+                        player->CastSpell(point, comete, CastSpellExtraArgs(TRIGGERED_FULL_MASK).AddSpellBP0(degats));
+                }, CHUTE);
+            };
+            if (i == 0)
+                chute();
+            else
+                player->m_Events.AddEventAtOffset(decltype(chute)(chute), depart);
+        }
         player->GetSpellHistory()->AddCooldown(ecole.comete, 0, std::chrono::seconds(RECHARGE_COMETE_S));
     }
 }
