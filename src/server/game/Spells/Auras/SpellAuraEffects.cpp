@@ -2138,6 +2138,7 @@ void AuraEffect::HandleAuraTransform(AuraApplication const* aurApp, uint8 mode, 
                                 break;
                             // Draenei
                             case RACE_DRAENEI:
+                            case RACE_LIGHTFORGED_DRAENEI:
                                 target->SetDisplayId(target->getGender() == GENDER_FEMALE ? 17828 : 17827);
                                 break;
                             // Dwarf
@@ -2197,6 +2198,7 @@ void AuraEffect::HandleAuraTransform(AuraApplication const* aurApp, uint8 mode, 
                                 break;
                             // Draenei
                             case RACE_DRAENEI:
+                            case RACE_LIGHTFORGED_DRAENEI:
                                 target->SetDisplayId(target->getGender() == GENDER_MALE ? 25033 : 25044);
                                 break;
                             // Dwarf

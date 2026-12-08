@@ -12376,6 +12376,7 @@ uint32 Unit::GetModelForTotem(PlayerTotemType totemType)
             break;
         }
         case RACE_DRAENEI:
+        case RACE_LIGHTFORGED_DRAENEI: // Azimov : totems draeneis
         {
             switch (totemType)
             {

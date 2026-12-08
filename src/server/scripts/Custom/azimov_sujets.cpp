@@ -271,6 +271,49 @@ namespace
         }
     }
 
+    // Téléportation sur la même carte (appareil de transit de la Fin des temps, téléporteurs de donjon…) :
+    // le cœur ne déplace que le familier. Les sujets restés loin ne « réfléchissent » plus (les cellules sans
+    // joueur ne sont pas mises à jour), donc RejoinIfStuck ne se déclenche jamais : on les ramène ici.
+    // Appelé à chaque UpdateZone, donc à la fin de chaque téléportation proche (HandleMoveTeleportAck).
+    void RecallFollowers(Player* player)
+    {
+        if (!player->IsAlive() || player->GetTransport())
+            return;
+
+        std::vector<ObjectGuid> guids;
+        {
+            std::lock_guard<std::mutex> guard(s_lock);
+            auto itr = s_groups.find(player->GetGUID().GetCounter());
+            if (itr == s_groups.end() || itr->second.map != player->GetMapId())
+                return;
+            guids = itr->second.guids;
+        }
+
+        for (ObjectGuid const& guid : guids)
+        {
+            if (guid.IsEmpty())
+                continue;
+            Creature* sujet = ObjectAccessor::GetCreature(*player, guid);
+            if (!sujet || !sujet->IsAlive() || sujet->GetMap() != player->GetMap())
+                continue;   // absent ou mort : EnsureFollowers s'en occupe hors combat
+            if (sujet->GetDistance(player) <= 60.0f)
+                continue;
+
+            float angle = player->GetOrientation() + AngleFor(sujet->GetEntry());
+            float x = player->GetPositionX() + 1.5f * std::cos(angle);
+            float y = player->GetPositionY() + 1.5f * std::sin(angle);
+            if (!player->IsWithinLOS(x, y, player->GetPositionZ() + 1.0f))
+            {
+                x = player->GetPositionX();
+                y = player->GetPositionY();
+            }
+            sujet->CombatStop(true);
+            sujet->NearTeleportTo(x, y, player->GetPositionZ() + 0.5f, player->GetOrientation());
+            sujet->GetMotionMaster()->Clear();
+            sujet->FollowTarget(player);
+        }
+    }
+
     void Enter(Player* player, uint32 dungeonId, uint8 role)
     {
         if (!Enabled())
@@ -909,6 +952,12 @@ public:
         }
         if (summon)
             EnsureFollowers(player);
+    }
+
+    // Fin de téléportation proche (même carte) : les sujets restés à l'ancien endroit rejoignent le joueur
+    void OnUpdateZone(Player* player, uint32 /*newZone*/, uint32 /*newArea*/) override
+    {
+        RecallFollowers(player);
     }
 
     // Soins / buffs du joueur sur un sujet : le client 4.3.4 refuse d'« aider » un PNJ qui n'est pas dans son

@@ -112,7 +112,7 @@ void WorldSession::HandleMessagechatOpcode(WorldPacket& recvData)
 
         // Azimov : le client 4.3.4 ne connaît pas l'Elfe du Vide (ancien Gangr'orc) et lui
         // choisit une langue par défaut qui n'est pas la sienne : on parle en Commun
-        if (sender->getRace() == RACE_VOID_ELF && lang != LANG_UNIVERSAL && lang != LANG_ADDON)
+        if ((sender->getRace() == RACE_VOID_ELF || sender->getRace() == RACE_LIGHTFORGED_DRAENEI) && lang != LANG_UNIVERSAL && lang != LANG_ADDON)
             if (LanguageDesc const* desc = GetLanguageDescByID(lang))
                 if (desc->skill_id != 0 && !sender->HasSkill(desc->skill_id))
                     lang = LANG_COMMON;
