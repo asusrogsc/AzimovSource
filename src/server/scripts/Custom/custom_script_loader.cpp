@@ -65,6 +65,7 @@ void AddSC_azimov_tal_rasha();
 void AddSC_azimov_conclave();
 void AddSC_azimov_zathatek();
 void AddSC_azimov_sancteforge();
+void AddSC_azimov_hot_gardiens();
 
 void AddCustomScripts()
 {
@@ -113,4 +114,5 @@ void AddCustomScripts()
 	AddSC_azimov_conclave();
 	AddSC_azimov_zathatek();
 	AddSC_azimov_sancteforge();
+	AddSC_azimov_hot_gardiens();
 }
