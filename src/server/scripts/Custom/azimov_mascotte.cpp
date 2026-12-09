@@ -159,7 +159,8 @@ struct npc_azimov_mascotte : public ScriptedAI
 
     static bool OrRamassable(Player* maitre, Creature* c)
     {
-        return c && !c->IsAlive() && c->loot.loot_type == LOOT_CORPSE && c->loot.gold > 0
+        // loot_type reste LOOT_NONE tant que personne n'a ouvert le cadavre (Player::SendLoot le fixe à l'ouverture)
+        return c && !c->IsAlive() && (c->loot.loot_type == LOOT_NONE || c->loot.loot_type == LOOT_CORPSE) && c->loot.gold > 0
             && c->HasFlag(UNIT_DYNAMIC_FLAGS, UNIT_DYNFLAG_LOOTABLE) && maitre->isAllowedToLoot(c);
     }
 

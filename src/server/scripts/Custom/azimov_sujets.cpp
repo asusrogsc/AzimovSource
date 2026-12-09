@@ -45,6 +45,7 @@
 #include "SpellDefines.h"
 #include "TemporarySummon.h"
 #include "ThreatManager.h"
+#include "Timer.h"
 #include <algorithm>
 #include <cmath>
 #include <mutex>
@@ -90,7 +91,10 @@ namespace
         SPELL_LIGHTNING = 403,    // Éclair (dégâts imposés)
         SPELL_SMITE     = 585,    // Châtiment (dégâts imposés)
         SPELL_DRINK     = 430,    // Boisson (visuel : le sujet s'assoit et boit)
-        SPELL_REZ       = 2006    // Résurrection (le joueur reçoit la demande habituelle)
+        SPELL_REZ       = 2006,   // Résurrection (le joueur reçoit la demande habituelle)
+        SPELL_RENEW     = 139,    // Rénovation (soin sur la durée, montant par tick imposé ; script du prêtre ignoré pour un PNJ)
+        SPELL_PW_SHIELD = 17,     // Mot de pouvoir : Bouclier (absorption imposée ; pose Âme affaiblie 6788 via le script du prêtre)
+        SPELL_WEAKENED_SOUL = 6788
     };
 
     struct AzSujetGroup
@@ -684,6 +688,52 @@ struct npc_azimov_sujet : public ScriptedAI
         }
     }
 
+    // Bouclier sur le membre le plus frappé (le tank de préférence), toutes les 10 s au plus
+    bool ShieldSomeone(std::vector<Unit*> const& party)
+    {
+        if (getMSTimeDiff(_lastShield, getMSTime()) < 10000)
+            return false;
+        Unit* target = nullptr;
+        size_t best = 0;
+        for (Unit* member : party)
+        {
+            if (!member->IsAlive() || !me->IsWithinDistInMap(member, 40.0f) || member->HasAura(SPELL_WEAKENED_SOUL)
+                || member->HasAura(SPELL_PW_SHIELD))
+                continue;
+            size_t attackers = member->getAttackers().size();
+            if (member->GetEntry() == NPC_SUJET_TANK && attackers)
+                attackers += 100;   // le tank passe avant
+            if (attackers > best)
+            {
+                best = attackers;
+                target = member;
+            }
+        }
+        if (!target)
+            return false;
+        me->CastSpell(target, SPELL_PW_SHIELD, CastSpellExtraArgs().AddSpellBP0(ScaledAmount(me, 5.0f, "Azimov.Sujets.Soins")));
+        _lastShield = getMSTime();
+        return true;
+    }
+
+    // Rénovation sur le membre blessé le plus bas qui ne l'a pas déjà (au plus une toutes les 1,5 s)
+    bool RenewSomeone(std::vector<Unit*> const& party, float threshold)
+    {
+        if (getMSTimeDiff(_lastRenew, getMSTime()) < 1500)
+            return false;
+        Unit* target = nullptr;
+        for (Unit* member : party)
+            if (member->IsAlive() && member->GetHealthPct() < threshold && me->IsWithinDistInMap(member, 40.0f)
+                && !member->HasAura(SPELL_RENEW, me->GetGUID())
+                && (!target || member->GetHealthPct() < target->GetHealthPct()))
+                target = member;
+        if (!target)
+            return false;
+        me->CastSpell(target, SPELL_RENEW, CastSpellExtraArgs().AddSpellBP0(ScaledAmount(me, 1.0f, "Azimov.Sujets.Soins")));
+        _lastRenew = getMSTime();
+        return true;
+    }
+
     bool HealSomeone(std::vector<Unit*> const& party, float threshold)
     {
         Unit* target = nullptr;
@@ -818,7 +868,8 @@ struct npc_azimov_sujet : public ScriptedAI
             if (!_drinking)
                 FollowOwner(owner);
             if (IsHealer() && !me->HasUnitState(UNIT_STATE_CASTING))
-                HealSomeone(party, 90.0f);
+                if (!HealSomeone(party, 70.0f))
+                    RenewSomeone(party, 95.0f);
 
             // Hors combat : les sujets morts reviennent
             if (_summonTimer <= 500)
@@ -841,7 +892,9 @@ struct npc_azimov_sujet : public ScriptedAI
         if (IsHealer())
         {
             ClaimForOwner(enemy);
-            if (!HealSomeone(party, 85.0f) && me->IsWithinDistInMap(enemy, 30.0f))
+            // Priorités : soin rapide d'urgence, bouclier sur le plus frappé, Rénovation, soin rapide, puis Châtiment
+            if (!HealSomeone(party, 50.0f) && !ShieldSomeone(party) && !RenewSomeone(party, 95.0f)
+                && !HealSomeone(party, 80.0f) && me->IsWithinDistInMap(enemy, 30.0f))
                 me->CastSpell(enemy, SPELL_SMITE, CastSpellExtraArgs().AddSpellBP0(ScaledAmount(me, 1.0f, "Azimov.Sujets.Degats")));
             FollowOwner(owner);
             return;
@@ -909,6 +962,8 @@ private:
     uint32 _farTime = 0;   // depuis combien de temps (ms) le sujet est trop loin du joueur
     bool _drinking;
     uint32 _statusTimer;
+    uint32 _lastShield = 0;
+    uint32 _lastRenew = 0;
 };
 
 class azimov_sujets_player : public PlayerScript
