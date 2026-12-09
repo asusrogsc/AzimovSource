@@ -2877,20 +2877,24 @@ void Spell::EffectWeaponDmg(SpellEffIndex effIndex)
 
     bool normalized = false;
     float weaponDamagePercentMod = 1.0f;
+    // Azimov : pour l'effet en cours, reprendre la valeur 'damage' (déjà calculée par HandleEffects et
+    // éventuellement modifiée par un script via SetEffectValue : Verdict du templier, Fouet de lave, Dévaster).
+    // Avant, CalculateDamage() recalculait la valeur du DBC et le bonus du script était perdu.
+    auto weaponEffectValue = [&](uint8 j) -> int32 { return j == effIndex ? damage : CalculateDamage(j, unitTarget); };
     for (uint8 j = 0; j < MAX_SPELL_EFFECTS; ++j)
     {
         switch (m_spellInfo->Effects[j].Effect)
         {
             case SPELL_EFFECT_WEAPON_DAMAGE:
             case SPELL_EFFECT_WEAPON_DAMAGE_NOSCHOOL:
-                fixed_bonus += CalculateDamage(j, unitTarget);
+                fixed_bonus += weaponEffectValue(j);
                 break;
             case SPELL_EFFECT_NORMALIZED_WEAPON_DMG:
-                fixed_bonus += CalculateDamage(j, unitTarget);
+                fixed_bonus += weaponEffectValue(j);
                 normalized = true;
                 break;
             case SPELL_EFFECT_WEAPON_PERCENT_DAMAGE:
-                ApplyPct(weaponDamagePercentMod, CalculateDamage(j, unitTarget));
+                ApplyPct(weaponDamagePercentMod, weaponEffectValue(j));
                 break;
             default:
                 break;                               // not weapon damage effect, just skip
