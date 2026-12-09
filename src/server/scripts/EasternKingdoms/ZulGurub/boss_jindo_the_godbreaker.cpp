@@ -306,6 +306,7 @@ struct boss_jindo_the_godbreaker : public BossAI
                 [[fallthrough]];
             case NPC_JINDO_THE_GODBREAKER:
             case NPC_SPIRIT_OF_HAKKAR:
+            case NPC_GURUBASHI_SPIRIT_WARRIOR: // Azimov : dans le monde des esprits, sinon son Plaquage ne touche pas les chaines
             case NPC_GURUBASHI_SPIRIT:
             case NPC_SPIRIT_PORTAL:
                 PhasingHandler::AddPhase(summon, PHASE_ID_SPIRIT_WORLD, true);
