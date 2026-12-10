@@ -377,8 +377,10 @@ class boss_vazruden_the_herald : public CreatureScript
                 {
                     summon->SetDisableGravity(true);
                     summon->SetSpeedRate(MOVE_FLIGHT, 2.5f);
+                    // Azimov : c'est Nazan qui doit engager le combat (avant : le héraut s'engageait à sa place, Nazan
+                    // restait sans cible, puis le héraut le faisait disparaître avec le corps de Vazruden)
                     if (victim)
-                        AttackStartNoMove(victim);
+                        summon->EngageWithTarget(victim);
                 }
                 else
                     if (victim)
@@ -403,6 +405,8 @@ class boss_vazruden_the_herald : public CreatureScript
                 case 0: // circle around the platform
                     return;
                     break;
+                case 3: // Azimov : rencontre terminée
+                    return;
                 case 1: // go to the middle and begin the fight
                     if (check <= diff)
                     {
@@ -437,6 +441,15 @@ class boss_vazruden_the_herald : public CreatureScript
                                 EnterEvadeMode();
                                 return;
                             }
+                        }
+                        // Azimov : Vazruden et Nazan sont morts -> le héraut (invisible) sort du combat, sinon les joueurs
+                        // restaient en combat indéfiniment ; plus aucune logique jusqu'à la réinitialisation de l'instance
+                        if (summoned)
+                        {
+                            me->CombatStop(true);
+                            me->GetThreatManager().ClearAllThreat();
+                            phase = 3;
+                            return;
                         }
                         check = 2000;
                     }
