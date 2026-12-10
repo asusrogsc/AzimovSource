@@ -136,7 +136,10 @@ class boss_setesh : public CreatureScript
                 events.ScheduleEvent(EVENT_CHAOS_PORTAL, Seconds(5));
                 events.ScheduleEvent(EVENT_CHAOS_BLAST, Seconds(15));
                 events.ScheduleEvent(EVENT_SEED_OF_CHAOS, Seconds(20));
-                events.ScheduleEvent(EVENT_REIGN_OF_CHAOS, Seconds(30));
+                // Azimov : Regne du chaos n'existe qu'en heroique (l'evenement etait programme mais jamais traite)
+                if (IsHeroic())
+                    events.ScheduleEvent(EVENT_REIGN_OF_CHAOS, Seconds(30));
+                _portalTimer = 0;
             }
 
             void KilledUnit(Unit* victim) override
@@ -198,6 +201,7 @@ class boss_setesh : public CreatureScript
                     return;
 
                 // Start attacking
+                _portalTimer = 0;
                 me->SetReactState(REACT_AGGRESSIVE);
                 events.SetPhase(PHASE_FIGHT);
             }
@@ -207,9 +211,23 @@ class boss_setesh : public CreatureScript
                 if (!UpdateVictim() || !CheckInRoom())
                     return;
 
+                // Azimov : pendant l'ouverture du portail, les minuteurs sont en pause (sinon tous les sorts partaient
+                // d'un coup a la reprise) ; si le portail est detruit avant la 1re vague, Setesh ne reprenait jamais
+                // le combat (il attendait l'ordre du portail) -> reprise forcee au bout de 12 s.
+                if (events.IsInPhase(PHASE_CHAOS_PORTAL))
+                {
+                    if (_portalTimer <= diff)
+                        DoAction(ACTION_SETESH_ATTACK);
+                    else
+                    {
+                        _portalTimer -= diff;
+                        return;
+                    }
+                }
+
                 events.Update(diff);
 
-                if (me->HasUnitState(UNIT_STATE_CASTING) || events.IsInPhase(PHASE_CHAOS_PORTAL))
+                if (me->HasUnitState(UNIT_STATE_CASTING))
                     return;
 
                 while(uint32 eventId = events.ExecuteEvent())
@@ -227,6 +245,10 @@ class boss_setesh : public CreatureScript
                         case EVENT_SEED_OF_CHAOS:
                             DoCast(SPELL_SEED_OF_CHAOS);
                             events.Repeat(Seconds(40));
+                            break;
+                        case EVENT_REIGN_OF_CHAOS:
+                            DoCastAOE(SPELL_REIGN_OF_CHAOS);
+                            events.Repeat(Seconds(30));
                             break;
                         default:
                             break;
@@ -256,6 +278,7 @@ class boss_setesh : public CreatureScript
                     return;
 
                 events.SetPhase(PHASE_CHAOS_PORTAL);
+                _portalTimer = 12 * IN_MILLISECONDS;
 
                 me->SetReactState(REACT_PASSIVE);
                 me->InterruptNonMeleeSpells(true);
@@ -280,6 +303,8 @@ class boss_setesh : public CreatureScript
                 for (std::list<Creature*>::iterator itr = units.begin(); itr != units.end(); ++itr)
                     (*itr)->DespawnOrUnsummon();
             }
+
+            uint32 _portalTimer = 0;
         };
 
         CreatureAI* GetAI(Creature* creature) const

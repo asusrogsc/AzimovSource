@@ -1447,7 +1447,32 @@ struct npc_shannox_crystal_prison : public ScriptedAI
             return;
         }
         if (!_dog)
-            return; // Un joueur doit etre libere par la destruction de la prison.
+        {
+            // Un joueur doit etre libere par la destruction de la prison.
+            // Azimov : si personne d'autre ne peut la casser (joueur seul, ou
+            // tous les autres morts / emprisonnes), c'est un wipe : Shannox
+            // et ses chiens reinitialisent la rencontre et la prison est liberee.
+            _soloTimer += diff;
+            if (_soloTimer < 1000)
+                return;
+            _soloTimer = 0;
+            if (HasFreeRescuer(unit))
+            {
+                _soloSeconds = 0;
+                return;
+            }
+            if (++_soloSeconds >= SOLO_PRISON_SECONDS)
+            {
+                FreeTarget(false);
+                if (Creature* shannox = GetShannox(me))
+                    if (shannox->IsAlive() && shannox->IsAIEnabled() && !shannox->IsInEvadeMode())
+                        shannox->AI()->EnterEvadeMode(CreatureAI::EVADE_REASON_OTHER);
+                if (unit->IsInCombat())
+                    unit->CombatStop(true);
+                me->DespawnOrUnsummon();
+            }
+            return;
+        }
 
         _damageTimer += diff;
         while (_damageTimer >= 1000 && !_done)
@@ -1464,8 +1489,26 @@ struct npc_shannox_crystal_prison : public ScriptedAI
         }
     }
 
+    // Un autre joueur vivant, libre et a portee peut-il casser la prison ?
+    bool HasFreeRescuer(Unit const* trapped) const
+    {
+        for (auto const& reference : me->GetMap()->GetPlayers())
+        {
+            Player* player = reference.GetSource();
+            if (!player || player == trapped || player->IsGameMaster() || !player->IsAlive())
+                continue;
+            if (IsInCrystalPrison(player) || !player->IsWithinDistInMap(me, 100.0f))
+                continue;
+            return true;
+        }
+        return false;
+    }
+
 private:
+    static constexpr uint32 SOLO_PRISON_SECONDS = 3;
     ObjectGuid _trapped;
+    uint32 _soloTimer = 0;
+    uint32 _soloSeconds = 0;
     uint32 _damageTimer = 0;
     bool _dog = false;
     bool _done = false;
