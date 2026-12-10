@@ -9,6 +9,9 @@
  *   1002673 Résistance au Sacré      (passif)
  * Les sorts sont dans Spell.dbc (client + serveur). Ce script les apprend aux sancteforgés
  * à la création et à chaque connexion, et gère les deux effets différés.
+ * Étape 3 : monture 1002676 « Elekk sancteforgé » apprise au niveau 20 ;
+ *           quête 1001010 « L'appel du Xenedar » : chaque autre quête rendue compte pour l'objectif
+ *           (crédit sur l'entrée du capitaine Fareeya 1000151, 3 requis).
  */
 
 #include "ScriptMgr.h"
@@ -49,6 +52,18 @@ namespace AzSancteforge
     constexpr int32 DEGATS_PAR_NIVEAU        = 10;
     constexpr float PART_VIE_RETRIBUTION     = 0.20f;
 
+    constexpr uint32 SPELL_MONTURE           = 1002676;
+    constexpr uint8  NIVEAU_MONTURE          = 20;
+    constexpr uint32 QUETE_XENEDAR           = 1001010;
+    constexpr uint32 NPC_FAREEYA_CREDIT      = 1000151;
+
+    void ApprendreMonture(Player* player)
+    {
+        if (player && player->getRace() == RACE_AZIMOV_LIGHTFORGED && player->getLevel() >= NIVEAU_MONTURE
+            && !player->HasSpell(SPELL_MONTURE))
+            player->LearnSpell(SPELL_MONTURE, false);
+    }
+
     void ApprendreRaciaux(Player* player)
     {
         if (!player || player->getRace() != RACE_AZIMOV_LIGHTFORGED)
@@ -83,6 +98,23 @@ public:
     void OnLogin(Player* player, bool /*firstLogin*/) override
     {
         AzSancteforge::ApprendreRaciaux(player);
+        AzSancteforge::ApprendreMonture(player);
+    }
+
+    void OnLevelChanged(Player* player, uint8 /*oldLevel*/) override
+    {
+        AzSancteforge::ApprendreMonture(player);
+    }
+
+    // Toute autre quête rendue compte pour « L'appel du Xenedar »
+    void OnQuestStatusChange(Player* player, uint32 questId) override
+    {
+        using namespace AzSancteforge;
+        if (!player || questId == QUETE_XENEDAR || player->GetQuestStatus(QUETE_XENEDAR) != QUEST_STATUS_INCOMPLETE)
+            return;
+        if (player->GetQuestStatus(questId) != QUEST_STATUS_REWARDED)
+            return;
+        player->KilledMonsterCredit(NPC_FAREEYA_CREDIT);
     }
 
     void OnPlayerKilledByCreature(Creature* /*killer*/, Player* killed) override

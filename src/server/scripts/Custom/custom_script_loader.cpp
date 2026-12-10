@@ -67,6 +67,7 @@ void AddSC_azimov_zathatek();
 void AddSC_azimov_sancteforge();
 void AddSC_azimov_aura_vampirique();
 void AddSC_azimov_hot_gardiens();
+void AddSC_azimov_temps_suspendu();
 
 void AddCustomScripts()
 {
@@ -117,4 +118,5 @@ void AddCustomScripts()
 	AddSC_azimov_sancteforge();
 	AddSC_azimov_aura_vampirique();
 	AddSC_azimov_hot_gardiens();
+	AddSC_azimov_temps_suspendu();
 }
