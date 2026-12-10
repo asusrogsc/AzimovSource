@@ -472,6 +472,24 @@ class spell_azimov_appel_meute : public AuraScript
         summon->SetFaction(player->GetFaction());
         if (data->DisplayId)
             summon->SetDisplayId(data->DisplayId, true);
+        // Azimov : taille d'un vrai familier de chasseur (CreatureFamily min/max selon le niveau, comme
+        // Pet::GetNativeObjectScale) ; un gardien garde sinon l'echelle de la creature sauvage (diablosaure geant).
+        {
+            CreatureFamilyEntry const* family = sCreatureFamilyStore.LookupEntry(summon->GetCreatureTemplate()->family);
+            CreatureDisplayInfoEntry const* displayInfo = sCreatureDisplayInfoStore.LookupEntry(summon->GetNativeDisplayId());
+            CreatureModelDataEntry const* modelData = displayInfo ? sCreatureModelDataStore.LookupEntry(displayInfo->ModelID) : nullptr;
+            if (family && modelData && family->MinScale > 0.0f)
+            {
+                float level = float(principal->getLevel());
+                float minLevel = float(family->MinScaleLevel);
+                float span = float(family->MaxScaleLevel) - minLevel;
+                float mod = span > 0.0f ? std::min(std::max(level - minLevel, 0.0f), span) / span : 0.0f;
+                float scale = (family->MaxScale - family->MinScale) * mod + family->MinScale;
+                if (modelData->TamedPetBaseScale > 0.0f)
+                    scale *= modelData->TamedPetBaseScale;
+                summon->SetObjectScale(scale);
+            }
+        }
         if (summon->GetCreatorGUID().IsEmpty())
             summon->SetCreatorGUID(player->GetGUID()); // « créé par » : le client le classe parmi les créatures du chasseur
 
