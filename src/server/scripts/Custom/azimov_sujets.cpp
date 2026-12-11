@@ -171,13 +171,21 @@ namespace
         }
     }
 
+    // Uniquement les cartes de donjon à 5 : écarte les raids que le DBC range parmi les donjons
+    // (ailes LFR de l'Âme des dragons : « Le siège du temple du Repos du ver », « La chute d'Aile de mort »)
+    bool IsFiveManDungeon(uint32 mapId)
+    {
+        MapEntry const* map = sMapStore.LookupEntry(mapId);
+        return map && map->IsDungeon() && !map->IsRaid();
+    }
+
     // Donjons proposés au joueur : donjons normaux et héroïques de l'outil, à son niveau, avec une entrée connue
     bool IsOffered(lfg::LFGDungeonData const* d, uint8 level)
     {
         return d && d->type == lfg::LFG_TYPE_DUNGEON && !d->seasonal
             && (d->difficulty == DUNGEON_DIFFICULTY_NORMAL || d->difficulty == DUNGEON_DIFFICULTY_HEROIC)
             && (d->x != 0.0f || d->y != 0.0f) && level >= d->minlevel && level <= d->maxlevel
-            && sMapStore.LookupEntry(d->map);
+            && IsFiveManDungeon(d->map);
     }
 
     void SendList(Player* player)
