@@ -1,0 +1,644 @@
+/*
+ * azimov_liens_elementaires.cpp - Série « L'appel du chaman universel » / Liens élémentaires (Cataclysm 4.2)
+ *
+ * La base (fork et TDB 4.4.2) n'a aucun script, aucun texte et peu de PNJ placés pour cette série.
+ * Les identifiants (PNJ, sorts, barres de progression, points d'apparition) viennent du client 4.3.4
+ * (Spell.dbc / SpellEffect.dbc) et de la TDB 4.4.2 (spell_target_position, créatures placées).
+ * Les répliques sont écrites pour Azimov (le texte officiel n'est pas dans la base).
+ *
+ * Partie 1 (cette version) :
+ *   29326 Le sommet de Nordrassil : à l'acceptation auprès de Thrall (54313), cérémonie personnelle
+ *          (Aspects, Malfurion, Aggra), attaque de l'Inconnu et de Fandral, l'esprit de Thrall éclate
+ *          en quatre éléments -> crédit 54306. On rend la quête à Aggra (54312).
+ *   29335 Des vents violents : Aggra (54312) emmène le joueur auprès de Cyclonas (Uldum).
+ *   29327 Doute : Cyclonas (53524) emmène le joueur sur la plateforme où l'esprit de l'air de Thrall
+ *          est retenu. Barre de progression 68 (sort 99358) : Essence du Doute 53516 = +5,
+ *          Ombre du Doute 53530 = +15. Mort, chute ou sortie de la plateforme = barre remise à zéro.
+ *          À 100 : dialogue final, crédit 53518. On rend la quête à Aggra (53519).
+ *   Parties suivantes : Vashj'ir (29336, 29328), Tréfonds (29337, 29329), Terres de Feu (29338, 29330),
+ *   Serment (29331).
+ */
+
+#include "ScriptMgr.h"
+#include "Chat.h"
+#include "Creature.h"
+#include "EventMap.h"
+#include "GridDefines.h"
+#include "MotionMaster.h"
+#include "ObjectAccessor.h"
+#include "Player.h"
+#include "QuestDef.h"
+#include "ScriptedCreature.h"
+#include "ScriptedGossip.h"
+#include "SpellAuras.h"
+#include "TemporarySummon.h"
+#include "WorldSession.h"
+#include <cmath>
+#include <iterator>
+#include <list>
+#include <string>
+#include <vector>
+
+namespace LiensElementaires
+{
+    // ---------- Quêtes ----------
+    constexpr uint32 QUEST_SOMMET_NORDRASSIL = 29326;
+    constexpr uint32 QUEST_VENTS_VIOLENTS    = 29335;
+    constexpr uint32 QUEST_DOUTE             = 29327;
+
+    // ---------- PNJ ----------
+    constexpr uint32 NPC_THRALL_NORDRASSIL   = 54313;
+    constexpr uint32 NPC_AGGRA_NORDRASSIL    = 54312;
+    constexpr uint32 NPC_INTRO_CREDIT        = 54306;   // aussi le « metteur en scène » invisible de la cérémonie
+    constexpr uint32 NPC_INTRO_AGGRA         = 54307;
+    constexpr uint32 NPC_INTRO_YSERA         = 54172;
+    constexpr uint32 NPC_INTRO_MALFURION     = 54173;
+    constexpr uint32 NPC_INTRO_NOZDORMU      = 54174;
+    constexpr uint32 NPC_INTRO_KALECGOS      = 54175;
+    constexpr uint32 NPC_INTRO_ALEXSTRASZA   = 54176;
+    constexpr uint32 NPC_INTRO_INCONNU       = 54241;   // Mysterious Stranger
+    constexpr uint32 NPC_INTRO_FANDRAL       = 52801;
+    constexpr uint32 NPC_INTRO_DRUIDE_FLAMME = 54304;
+    constexpr uint32 NPC_THRALL_AIR          = 54297;
+    constexpr uint32 NPC_THRALL_EAU          = 54300;
+    constexpr uint32 NPC_THRALL_TERRE        = 54301;
+    constexpr uint32 NPC_THRALL_FEU          = 54302;
+
+    constexpr uint32 NPC_CYCLONAS            = 53524;
+    constexpr uint32 NPC_CONTROLEUR_ULDUM    = 53525;
+    constexpr uint32 NPC_THRALL_ULDUM        = 53518;   // aussi l'objectif de 29327
+    constexpr uint32 NPC_AGGRA_ULDUM         = 53519;
+    constexpr uint32 NPC_AGGRA_ULDUM_SCENE   = 53536;
+    constexpr uint32 NPC_ESSENCE_DOUTE       = 53516;
+    constexpr uint32 NPC_OMBRE_DOUTE         = 53530;
+
+    // ---------- Sorts (client 4.3.4) ----------
+    constexpr uint32 SPELL_ULDUM_POWER_BAR   = 99358;   // barre 68
+    constexpr uint32 SPELL_ULDUM_SKYBOX      = 99360;   // effet d'écran de l'air
+    constexpr uint32 SPELL_THRALL_AIR_AURA   = 101161;
+    constexpr uint32 SPELL_THRALL_EAU_AURA   = 99628;
+    constexpr uint32 SPELL_THRALL_FEU_AURA   = 100480;
+    constexpr uint32 SPELL_ULDUM_EXPLOSION   = 100705;  // Thrall Lightning Explosion (visuel)
+
+    constexpr uint32 DISPLAY_INVISIBLE       = 11686;
+
+    // ---------- Positions ----------
+    // Nordrassil : Thrall (5304.9, -3503.4, 1579.0) ; points des sorts d'invocation de la TDB
+    Position const PosIntroAggra      = { 5308.11f, -3496.17f, 1576.76f, 5.50f };   // 99887
+    Position const PosIntroAir        = { 5336.73f, -3485.51f, 1573.11f, 3.50f };   // 101141
+    Position const PosIntroEau        = { 5337.59f, -3486.43f, 1574.75f, 3.50f };   // 101145
+    Position const PosIntroTerre      = { 5337.84f, -3488.22f, 1573.11f, 3.50f };   // 101147
+    Position const PosIntroFeu        = { 5335.41f, -3487.60f, 1572.07f, 3.50f };   // 101148
+    Position const PosIntroYsera      = { 5330.0f,  -3470.0f,  1574.0f,  4.20f };
+    Position const PosIntroMalfurion  = { 5322.0f,  -3474.0f,  1575.0f,  4.40f };
+    Position const PosIntroNozdormu   = { 5340.0f,  -3474.0f,  1573.0f,  4.00f };
+    Position const PosIntroKalecgos   = { 5346.0f,  -3482.0f,  1572.0f,  3.70f };
+    Position const PosIntroAlex       = { 5346.0f,  -3494.0f,  1572.0f,  3.20f };
+    Position const PosIntroInconnu    = { 5362.0f,  -3500.0f,  1571.0f,  2.90f };
+    Position const PosIntroFandral    = { 5360.0f,  -3488.0f,  1571.0f,  3.10f };
+
+    // Uldum : falaise du Vent du Sud (vortex d'Aggra, sort 100539) et plateforme de Thrall (contrôleur, sort 99345)
+    Position const PosFalaiseVentSud  = { -11692.1f, -507.27f, 122.68f, 0.90f };
+    Position const PosPlateformeCentre = { -11255.8f, 310.92f, 630.27f, 0.0f };
+    Position const PosPlateformeArrivee = { -11237.2f, 257.70f, 633.80f, 1.80f };  // point d'une Essence du Doute (sol)
+    constexpr float PLATEFORME_RAYON = 75.0f;
+    constexpr float PLATEFORME_Z_MIN = 600.0f;
+
+    // ---------- Outils ----------
+    TempSummon* SummonPerso(Player* player, uint32 entry, Position pos, uint32 despawnMs)
+    {
+        float z = player->GetMapHeight(pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ() + 5.0f);
+        if (z > INVALID_HEIGHT && std::fabs(z - pos.GetPositionZ()) < 15.0f)
+            pos.m_positionZ = z;
+        TempSummon* s = player->SummonCreature(entry, pos, TEMPSUMMON_TIMED_DESPAWN, despawnMs, 0, player->GetGUID());
+        if (s)
+        {
+            s->SetReactState(REACT_PASSIVE);
+            s->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+            s->SetHomePosition(s->GetPosition());
+        }
+        return s;
+    }
+
+    void TeleportSol(Player* player, Position const& pos)
+    {
+        float z = player->GetMapHeight(pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ() + 10.0f);
+        if (z <= INVALID_HEIGHT || std::fabs(z - pos.GetPositionZ()) > 30.0f)
+            z = pos.GetPositionZ();
+        player->NearTeleportTo(pos.GetPositionX(), pos.GetPositionY(), z + 0.5f, pos.GetOrientation());
+    }
+
+    bool QueteEnCours(Player* player, uint32 quest)
+    {
+        return player && player->GetQuestStatus(quest) == QUEST_STATUS_INCOMPLETE;
+    }
+
+    // ---------- Cérémonie de Nordrassil ----------
+    enum class Acteur : uint8 { Thrall, Aggra, Ysera, Malfurion, Nozdormu, Kalecgos, Alex, Inconnu, Fandral, Action };
+
+    enum IntroAction : uint8
+    {
+        ACT_NONE = 0,
+        ACT_ATTAQUE,        // l'Inconnu, Fandral et les druides apparaissent
+        ACT_ECLATEMENT,     // Thrall éclate en quatre esprits
+        ACT_ENVOL,          // les esprits s'envolent, l'Inconnu et Fandral disparaissent
+    };
+
+    struct Replique { Acteur who; bool yell; char const* text; uint32 delayAfter; uint8 action; };
+
+    Replique const Ceremonie[] =
+    {
+        { Acteur::Thrall,    false, "Les Aspects sont réunis. Il est temps. Es-tu prêt, $n ?",                                       5000, ACT_NONE },
+        { Acteur::Aggra,     false, "Go'el, je suis là. Quoi qu'il arrive, je reste à tes côtés.",                                   5000, ACT_NONE },
+        { Acteur::Ysera,     false, "Bienvenue, Thrall. Bienvenue, Aggra. L'Arbre-Monde vous attendait.",                            5000, ACT_NONE },
+        { Acteur::Malfurion, false, "Le Cercle cénarien salue le Cercle terrestre. Ensemble, nous guérirons Nordrassil.",            5500, ACT_NONE },
+        { Acteur::Ysera,     false, "Druides et chamans unis : par cet arbre, c'est Azeroth tout entière qui sera soignée.",          5500, ACT_NONE },
+        { Acteur::Nozdormu,  false, "Le temps nous est compté. Commençons le rituel.",                                               4500, ACT_NONE },
+        { Acteur::Kalecgos,  false, "Attendez... Le ciel brûle !",                                                                   3000, ACT_ATTAQUE },
+        { Acteur::Inconnu,   true,  "Quelle touchante assemblée. Thrall... tu es le dernier obstacle sur la route du Prophète du Crépuscule.", 6000, ACT_NONE },
+        { Acteur::Alex,      true,  "Qui ose profaner ce lieu ?",                                                                    3500, ACT_NONE },
+        { Acteur::Inconnu,   true,  "Que ton esprit soit déchiré et dispersé aux quatre plans élémentaires !",                        3500, ACT_ECLATEMENT },
+        { Acteur::Thrall,    true,  "Aaargh... Aggra... !",                                                                          4000, ACT_ENVOL },
+        { Acteur::Malfurion, true,  "Fandral ?! Que t'est-il arrivé ?",                                                              4000, ACT_NONE },
+        { Acteur::Fandral,   true,  "Tu ne peux plus rien pour moi, Malfurion. La flamme de la vengeance approche !",                5500, ACT_NONE },
+        { Acteur::Ysera,     false, "Sans Thrall, la cérémonie ne peut continuer...",                                                4500, ACT_NONE },
+        { Acteur::Aggra,     true,  "Non ! Je ne l'abandonnerai pas. Où qu'il soit, je le retrouverai !",                             5000, ACT_NONE },
+    };
+}
+
+using namespace LiensElementaires;
+
+// 54306 « Intro Scene Quest Credit » : metteur en scène personnel et invisible de la cérémonie
+struct npc_azimov_eb_ceremonie : public ScriptedAI
+{
+    npc_azimov_eb_ceremonie(Creature* creature) : ScriptedAI(creature), _line(0) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        if (summoner->GetTypeId() != TYPEID_PLAYER)
+            return;
+        Player* player = summoner->ToPlayer();
+        _playerGuid = player->GetGUID();
+
+        me->SetDisplayId(DISPLAY_INVISIBLE);
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+
+        Add(Acteur::Aggra,     SummonPerso(player, NPC_INTRO_AGGRA,       PosIntroAggra,     150000));
+        Add(Acteur::Ysera,     SummonPerso(player, NPC_INTRO_YSERA,       PosIntroYsera,     150000));
+        Add(Acteur::Malfurion, SummonPerso(player, NPC_INTRO_MALFURION,   PosIntroMalfurion, 150000));
+        Add(Acteur::Nozdormu,  SummonPerso(player, NPC_INTRO_NOZDORMU,    PosIntroNozdormu,  150000));
+        Add(Acteur::Kalecgos,  SummonPerso(player, NPC_INTRO_KALECGOS,    PosIntroKalecgos,  150000));
+        Add(Acteur::Alex,      SummonPerso(player, NPC_INTRO_ALEXSTRASZA, PosIntroAlex,      150000));
+
+        _events.ScheduleEvent(1, 3000);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _events.Update(diff);
+        while (uint32 ev = _events.ExecuteEvent())
+        {
+            Player* player = ObjectAccessor::GetPlayer(*me, _playerGuid);
+            if (!player || !QueteEnCours(player, QUEST_SOMMET_NORDRASSIL) || player->GetDistance(me) > 120.0f)
+            {
+                Fin(false);
+                return;
+            }
+
+            if (ev == 2)
+            {
+                player->KilledMonsterCredit(NPC_INTRO_CREDIT);
+                Fin(true);
+                return;
+            }
+
+            if (_line >= std::size(Ceremonie))
+            {
+                _events.ScheduleEvent(2, 2000);
+                continue;
+            }
+
+            Replique const& r = Ceremonie[_line++];
+            Action(player, r.action);
+            if (Creature* who = Get(player, r.who))
+            {
+                std::string text = r.text;
+                size_t p = text.find("$n");
+                if (p != std::string::npos)
+                    text.replace(p, 2, player->GetName());
+                if (r.yell)
+                    who->Yell(text, LANG_UNIVERSAL, player);
+                else
+                    who->Say(text, LANG_UNIVERSAL, player);
+            }
+            _events.ScheduleEvent(1, r.delayAfter);
+        }
+    }
+
+private:
+    void Add(Acteur a, TempSummon* s)
+    {
+        if (s)
+            _actors.push_back({ a, s->GetGUID() });
+    }
+
+    Creature* Get(Player* player, Acteur a)
+    {
+        if (a == Acteur::Thrall)
+            return me->FindNearestCreature(NPC_THRALL_NORDRASSIL, 80.0f);
+        for (auto const& p : _actors)
+            if (p.first == a)
+                return ObjectAccessor::GetCreature(*me, p.second);
+        (void)player;
+        return nullptr;
+    }
+
+    void Action(Player* player, uint8 action)
+    {
+        switch (action)
+        {
+            case ACT_ATTAQUE:
+                Add(Acteur::Inconnu, SummonPerso(player, NPC_INTRO_INCONNU, PosIntroInconnu, 60000));
+                Add(Acteur::Fandral, SummonPerso(player, NPC_INTRO_FANDRAL, PosIntroFandral, 60000));
+                for (int i = 0; i < 3; ++i)
+                {
+                    Position p = PosIntroInconnu;
+                    p.m_positionX += 4.0f - 4.0f * i;
+                    p.m_positionY += 6.0f;
+                    Add(Acteur::Action, SummonPerso(player, NPC_INTRO_DRUIDE_FLAMME, p, 60000));
+                }
+                break;
+            case ACT_ECLATEMENT:
+            {
+                struct { uint32 entry; Position pos; uint32 aura; } const esprits[] =
+                {
+                    { NPC_THRALL_AIR,   PosIntroAir,   SPELL_THRALL_AIR_AURA },
+                    { NPC_THRALL_EAU,   PosIntroEau,   SPELL_THRALL_EAU_AURA },
+                    { NPC_THRALL_TERRE, PosIntroTerre, 0 },
+                    { NPC_THRALL_FEU,   PosIntroFeu,   SPELL_THRALL_FEU_AURA },
+                };
+                for (auto const& e : esprits)
+                    if (TempSummon* s = SummonPerso(player, e.entry, e.pos, 30000))
+                    {
+                        if (e.aura)
+                            s->AddAura(e.aura, s);
+                        _spirits.push_back(s->GetGUID());
+                    }
+                break;
+            }
+            case ACT_ENVOL:
+            {
+                float angle = 0.0f;
+                for (ObjectGuid const& g : _spirits)
+                    if (Creature* s = ObjectAccessor::GetCreature(*me, g))
+                    {
+                        s->SetDisableGravity(true);
+                        s->SetCanFly(true);
+                        s->GetMotionMaster()->MovePoint(1, s->GetPositionX() + 40.0f * std::cos(angle),
+                            s->GetPositionY() + 40.0f * std::sin(angle), s->GetPositionZ() + 60.0f, false);
+                        s->DespawnOrUnsummon(8000);
+                        angle += float(M_PI) / 2.0f;
+                    }
+                for (auto const& p : _actors)
+                    if (p.first == Acteur::Inconnu || p.first == Acteur::Action)
+                        if (Creature* c = ObjectAccessor::GetCreature(*me, p.second))
+                            c->DespawnOrUnsummon(3000);
+                break;
+            }
+            default:
+                break;
+        }
+    }
+
+    void Fin(bool /*reussi*/)
+    {
+        _events.Reset();
+        for (auto const& p : _actors)
+            if (Creature* c = ObjectAccessor::GetCreature(*me, p.second))
+                c->DespawnOrUnsummon(5000);
+        for (ObjectGuid const& g : _spirits)
+            if (Creature* c = ObjectAccessor::GetCreature(*me, g))
+                c->DespawnOrUnsummon(5000);
+        _actors.clear();
+        _spirits.clear();
+        me->DespawnOrUnsummon(6000);
+    }
+
+    EventMap _events;
+    ObjectGuid _playerGuid;
+    size_t _line;
+    std::vector<std::pair<Acteur, ObjectGuid>> _actors;
+    std::vector<ObjectGuid> _spirits;
+};
+
+// 54313 Thrall (Nordrassil) : lance la cérémonie à l'acceptation de 29326
+struct npc_azimov_eb_thrall_nordrassil : public ScriptedAI
+{
+    npc_azimov_eb_thrall_nordrassil(Creature* creature) : ScriptedAI(creature) { }
+
+    void QuestAccept(Player* player, Quest const* quest) override
+    {
+        if (quest->GetQuestId() == QUEST_SOMMET_NORDRASSIL)
+            LancerCeremonie(player);
+    }
+
+    bool GossipHello(Player* player) override
+    {
+        player->PrepareQuestMenu(me->GetGUID());
+        if (QueteEnCours(player, QUEST_SOMMET_NORDRASSIL))
+            AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Je suis prêt. Que la cérémonie commence.", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 1);
+        SendGossipMenuFor(player, player->GetGossipTextId(me), me);
+        return true;
+    }
+
+    bool GossipSelect(Player* player, uint32 /*menuId*/, uint32 gossipListId) override
+    {
+        uint32 action = player->PlayerTalkClass->GetGossipOptionAction(gossipListId);
+        CloseGossipMenuFor(player);
+        if (action == GOSSIP_ACTION_INFO_DEF + 1 && QueteEnCours(player, QUEST_SOMMET_NORDRASSIL))
+            LancerCeremonie(player);
+        return true;
+    }
+
+private:
+    void LancerCeremonie(Player* player)
+    {
+        // une seule cérémonie à la fois par joueur
+        std::list<Creature*> deja;
+        player->GetCreatureListWithEntryInGrid(deja, NPC_INTRO_CREDIT, 150.0f);
+        for (Creature* c : deja)
+            if (c->GetPrivateObjectOwner() == player->GetGUID())
+                return;
+        player->SummonCreature(NPC_INTRO_CREDIT, me->GetPosition(), TEMPSUMMON_TIMED_DESPAWN, 180000, 0, player->GetGUID());
+    }
+};
+
+// 54312 Aggra (Nordrassil) : Des vents violents -> falaise du Vent du Sud, auprès de Cyclonas
+struct npc_azimov_eb_aggra_nordrassil : public ScriptedAI
+{
+    npc_azimov_eb_aggra_nordrassil(Creature* creature) : ScriptedAI(creature) { }
+
+    bool GossipHello(Player* player) override
+    {
+        player->PrepareQuestMenu(me->GetGUID());
+        if (QueteEnCours(player, QUEST_VENTS_VIOLENTS))
+            AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Aggra, je suis prêt. Emmène-moi en Uldum.", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 1);
+        SendGossipMenuFor(player, player->GetGossipTextId(me), me);
+        return true;
+    }
+
+    bool GossipSelect(Player* player, uint32 /*menuId*/, uint32 gossipListId) override
+    {
+        uint32 action = player->PlayerTalkClass->GetGossipOptionAction(gossipListId);
+        CloseGossipMenuFor(player);
+        if (action == GOSSIP_ACTION_INFO_DEF + 1 && QueteEnCours(player, QUEST_VENTS_VIOLENTS))
+        {
+            me->Say("Le premier fragment de son esprit est prisonnier des vents. Cyclonas nous attend.", LANG_UNIVERSAL, player);
+            TeleportSol(player, PosFalaiseVentSud);
+        }
+        return true;
+    }
+};
+
+// 53524 Cyclonas : Doute -> plateforme de l'esprit de l'air
+struct npc_azimov_eb_cyclonas : public ScriptedAI
+{
+    npc_azimov_eb_cyclonas(Creature* creature) : ScriptedAI(creature) { }
+
+    bool GossipHello(Player* player) override
+    {
+        player->PrepareQuestMenu(me->GetGUID());
+        if (QueteEnCours(player, QUEST_DOUTE))
+            AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Je suis prêt, élémentaire. Emmène-moi auprès de Thrall.", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 1);
+        SendGossipMenuFor(player, player->GetGossipTextId(me), me);
+        return true;
+    }
+
+    bool GossipSelect(Player* player, uint32 /*menuId*/, uint32 gossipListId) override
+    {
+        uint32 action = player->PlayerTalkClass->GetGossipOptionAction(gossipListId);
+        CloseGossipMenuFor(player);
+        if (action == GOSSIP_ACTION_INFO_DEF + 1 && QueteEnCours(player, QUEST_DOUTE))
+        {
+            me->Say("Les vents te porteront, mortel. Ne tombe pas.", LANG_UNIVERSAL, player);
+            TeleportSol(player, PosPlateformeArrivee);
+            DemarrerDoute(player);
+        }
+        return true;
+    }
+
+    static void DemarrerDoute(Player* player)
+    {
+        std::list<Creature*> deja;
+        player->GetCreatureListWithEntryInGrid(deja, NPC_CONTROLEUR_ULDUM, 400.0f);
+        for (Creature* c : deja)
+            if (c->GetPrivateObjectOwner() == player->GetGUID())
+                c->DespawnOrUnsummon();
+        player->SummonCreature(NPC_CONTROLEUR_ULDUM, PosPlateformeCentre, TEMPSUMMON_MANUAL_DESPAWN, 0, 0, player->GetGUID());
+    }
+};
+
+// 53525 contrôleur (personnel, invisible) : barre de progression, dialogue, échec, réussite
+struct npc_azimov_eb_controleur_uldum : public ScriptedAI
+{
+    npc_azimov_eb_controleur_uldum(Creature* creature) : ScriptedAI(creature), _palier(0), _fin(false), _finLine(0) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        if (summoner->GetTypeId() != TYPEID_PLAYER)
+            return;
+        Player* player = summoner->ToPlayer();
+        _playerGuid = player->GetGUID();
+
+        me->SetDisplayId(DISPLAY_INVISIBLE);
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+
+        player->RemoveAurasDueToSpell(SPELL_ULDUM_POWER_BAR);
+        player->AddAura(SPELL_ULDUM_POWER_BAR, player);
+        player->AddAura(SPELL_ULDUM_SKYBOX, player);
+        if (player->GetMaxPower(POWER_ALTERNATE_POWER) == 0)
+            player->SetMaxPower(POWER_ALTERNATE_POWER, 100);
+        player->SetPower(POWER_ALTERNATE_POWER, 0);
+
+        _events.ScheduleEvent(1, 1000);   // surveillance
+        _events.ScheduleEvent(2, 2500);   // première réplique
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _events.Update(diff);
+        while (uint32 ev = _events.ExecuteEvent())
+        {
+            Player* player = ObjectAccessor::GetPlayer(*me, _playerGuid);
+            if (!player || !player->IsInWorld())
+            {
+                me->DespawnOrUnsummon();
+                return;
+            }
+
+            switch (ev)
+            {
+                case 1:   // surveillance
+                {
+                    if (_fin)
+                        break;
+                    bool dehors = !player->IsAlive() || player->GetMapId() != me->GetMapId()
+                        || player->GetExactDist2d(&PosPlateformeCentre) > PLATEFORME_RAYON || player->GetPositionZ() < PLATEFORME_Z_MIN;
+                    if (dehors || !QueteEnCours(player, QUEST_DOUTE))
+                    {
+                        if (dehors && QueteEnCours(player, QUEST_DOUTE))
+                            ChatHandlerMessage(player, "|cffff8000Le lien avec l'esprit de Thrall s'est rompu. Retournez voir Cyclonas pour recommencer.|r");
+                        Nettoyer(player);
+                        return;
+                    }
+                    uint32 cur = player->GetPower(POWER_ALTERNATE_POWER);
+                    uint32 max = std::max<uint32>(1, player->GetMaxPower(POWER_ALTERNATE_POWER));
+                    uint32 pct = cur * 100 / max;
+                    if (pct >= 100)
+                    {
+                        _fin = true;
+                        _events.ScheduleEvent(3, 1000);
+                        break;
+                    }
+                    // répliques de Thrall à 25 / 50 / 75 %
+                    static char const* const paliers[] =
+                    {
+                        "Ces doutes... ils me hurlent que j'ai échoué. Que je ne suis pas digne de guider qui que ce soit.",
+                        "Le vent ne m'écoute plus... Suis-je encore un chaman ?",
+                        "Aggra... je t'entends. Ta voix porte plus loin que la tempête.",
+                    };
+                    uint32 palier = pct / 25;
+                    if (palier > _palier && palier <= 3)
+                    {
+                        _palier = palier;
+                        if (Creature* thrall = me->FindNearestCreature(NPC_THRALL_ULDUM, 60.0f))
+                            thrall->Say(paliers[palier - 1], LANG_UNIVERSAL, player);
+                    }
+                    _events.ScheduleEvent(1, 1000);
+                    break;
+                }
+                case 2:
+                    if (Creature* aggra = Aggra(player))
+                        aggra->Yell("Go'el ! Ces élémentaires se nourrissent de tes doutes. " + player->GetName() + ", abats-les, libère-le !", LANG_UNIVERSAL, player);
+                    break;
+                case 3:   // dialogue final
+                {
+                    static struct { bool thrall; char const* text; uint32 delay; } const finale[] =
+                    {
+                        { false, "Go'el, regarde-moi. Tu n'es pas seul, tu ne l'as jamais été.",                 5000 },
+                        { true,  "Aggra... Tu as raison. Le doute est un vent qui passe. Je suis toujours là.",   5000 },
+                        { false, "Alors reviens-moi. Un fragment à la fois, s'il le faut.",                      4500 },
+                        { true,  "Qu'est-ce que... de l'eau ?",                                                  3000 },
+                    };
+                    if (_finLine < std::size(finale))
+                    {
+                        auto const& l = finale[_finLine++];
+                        if (l.thrall)
+                        {
+                            if (Creature* thrall = me->FindNearestCreature(NPC_THRALL_ULDUM, 60.0f))
+                                thrall->Say(l.text, LANG_UNIVERSAL, player);
+                        }
+                        else if (Creature* aggra = Aggra(player))
+                            aggra->Say(l.text, LANG_UNIVERSAL, player);
+                        if (_finLine == 2)
+                            if (Creature* thrall = me->FindNearestCreature(NPC_THRALL_ULDUM, 60.0f))
+                                thrall->CastSpell(thrall, SPELL_ULDUM_EXPLOSION, true);
+                        _events.ScheduleEvent(3, l.delay);
+                    }
+                    else
+                    {
+                        if (QueteEnCours(player, QUEST_DOUTE))
+                            player->KilledMonsterCredit(NPC_THRALL_ULDUM);
+                        Nettoyer(player);
+                        return;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    // appelé par le PlayerScript à chaque monstre tué par le joueur
+    static void Progres(Player* player, Creature* killed)
+    {
+        if (!player->HasAura(SPELL_ULDUM_POWER_BAR) || !QueteEnCours(player, QUEST_DOUTE))
+            return;
+        if (killed->GetExactDist2d(&PosPlateformeCentre) > PLATEFORME_RAYON + 10.0f)
+            return;
+        uint32 gain = 0;
+        if (killed->GetEntry() == NPC_ESSENCE_DOUTE)
+            gain = 5;
+        else if (killed->GetEntry() == NPC_OMBRE_DOUTE)
+            gain = 15;
+        if (!gain)
+            return;
+        uint32 max = std::max<uint32>(1, player->GetMaxPower(POWER_ALTERNATE_POWER));
+        uint32 cur = player->GetPower(POWER_ALTERNATE_POWER);
+        player->SetPower(POWER_ALTERNATE_POWER, std::min<uint32>(max, cur + gain * max / 100));
+    }
+
+private:
+    static void ChatHandlerMessage(Player* player, char const* text)
+    {
+        ChatHandler(player->GetSession()).SendSysMessage(text);
+    }
+
+    Creature* Aggra(Player* player)
+    {
+        if (Creature* a = me->FindNearestCreature(NPC_AGGRA_ULDUM, 80.0f))
+            return a;
+        if (Creature* a = ObjectAccessor::GetCreature(*me, _aggraGuid))
+            return a;
+        Position p = PosPlateformeCentre;
+        p.m_positionX -= 4.0f;
+        p.m_positionZ = 636.0f;
+        if (TempSummon* s = SummonPerso(player, NPC_AGGRA_ULDUM_SCENE, p, 600000))
+        {
+            _aggraGuid = s->GetGUID();
+            return s;
+        }
+        return nullptr;
+    }
+
+    void Nettoyer(Player* player)
+    {
+        _events.Reset();
+        player->RemoveAurasDueToSpell(SPELL_ULDUM_POWER_BAR);
+        player->RemoveAurasDueToSpell(SPELL_ULDUM_SKYBOX);
+        player->SetPower(POWER_ALTERNATE_POWER, 0);
+        if (Creature* a = ObjectAccessor::GetCreature(*me, _aggraGuid))
+            a->DespawnOrUnsummon(3000);
+        me->DespawnOrUnsummon(500);
+    }
+
+    EventMap _events;
+    ObjectGuid _playerGuid;
+    ObjectGuid _aggraGuid;
+    uint32 _palier;
+    bool _fin;
+    size_t _finLine;
+};
+
+class azimov_liens_elementaires_player : public PlayerScript
+{
+public:
+    azimov_liens_elementaires_player() : PlayerScript("azimov_liens_elementaires_player") { }
+
+    void OnCreatureKill(Player* killer, Creature* killed) override
+    {
+        if (killer && killed)
+            npc_azimov_eb_controleur_uldum::Progres(killer, killed);
+    }
+};
+
+void AddSC_azimov_liens_elementaires()
+{
+    RegisterCreatureAI(npc_azimov_eb_ceremonie);
+    RegisterCreatureAI(npc_azimov_eb_thrall_nordrassil);
+    RegisterCreatureAI(npc_azimov_eb_aggra_nordrassil);
+    RegisterCreatureAI(npc_azimov_eb_cyclonas);
+    RegisterCreatureAI(npc_azimov_eb_controleur_uldum);
+    new azimov_liens_elementaires_player();
+}
