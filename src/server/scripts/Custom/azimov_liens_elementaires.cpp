@@ -24,7 +24,14 @@
  *          dans sa bulle : clic droit pour la libérer -> crédit 53670, Hydrius et l'eau de Thrall concluent.
  *          Mort, sortie de la zone ou chute dans le tourbillon : on recommence en parlant à Aggra (la part de
  *          Thrall reste acquise).
- *   Parties suivantes : Tréfonds (29337, 29329), Terres de Feu (29338, 29330), Serment (29331).
+ * Partie 3 :
+ *   29337 Terre constante : Aggra (53652) emmène le joueur au Trône de Therazane ; à la remise, Therazane
+ *          et Aggra (53738) parlent (contrôleur personnel 53824, à la place du sort 100168).
+ *   29329 Patience : Aggra (53738) emmène le joueur dans les bosquets de basalte ; contrôleur personnel 53744 :
+ *          Thrall prisonnier de la pierre (53755) et Aggra (53895) personnels, barre 72 (sort 99961),
+ *          Élément de patience 53739 = +5, Pierre de patience 53894 = +15 ; « MAINTENANT. ÉVEILLE-TOI. »,
+ *          Thrall est arraché par le feu -> crédit 53744, retour au Trône. Échec : on recommence auprès d'Aggra.
+ *   Parties suivantes : Terres de Feu (29338, 29330), Serment (29331).
  */
 
 #include "ScriptMgr.h"
@@ -778,6 +785,8 @@ private:
     uint32 _step;
 };
 
+bool AggraAbimeOptionTerre(Player* player, Creature* me, bool select, uint32 action);
+
 // 53652 Aggra (Brèche abyssale) : lance Désir à l'acceptation ; option pour recommencer
 struct npc_azimov_eb_aggra_abime : public ScriptedAI
 {
@@ -794,6 +803,7 @@ struct npc_azimov_eb_aggra_abime : public ScriptedAI
         player->PrepareQuestMenu(me->GetGUID());
         if (QueteEnCours(player, QUEST_DESIR) && !ControleurActif(player, NPC_CONTROLEUR_VASHJIR))
             AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Aggra, je suis prêt. Allons chercher Go'el.", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 1);
+        AggraAbimeOptionTerre(player, me, false, 0);
         SendGossipMenuFor(player, player->GetGossipTextId(me), me);
         return true;
     }
@@ -804,6 +814,7 @@ struct npc_azimov_eb_aggra_abime : public ScriptedAI
         CloseGossipMenuFor(player);
         if (action == GOSSIP_ACTION_INFO_DEF + 1 && QueteEnCours(player, QUEST_DESIR))
             Lancer(player);
+        AggraAbimeOptionTerre(player, me, true, action);
         return true;
     }
 
@@ -1151,6 +1162,318 @@ struct npc_azimov_eb_aggra_bulle : public ScriptedAI
     }
 };
 
+
+// =====================================================================================================
+// Partie 3 : Le Tréfonds — 29337 Terre constante, 29329 Patience
+// =====================================================================================================
+namespace LiensElementaires
+{
+    constexpr uint32 QUEST_TERRE_CONSTANTE    = 29337;
+    constexpr uint32 QUEST_PATIENCE           = 29329;
+
+    constexpr uint32 NPC_THERAZANE            = 42465;
+    constexpr uint32 NPC_AGGRA_TREFONDS       = 53738;
+    constexpr uint32 NPC_CONTROLEUR_THERAZANE = 53824;   // dialogue à la remise de Terre constante
+    constexpr uint32 NPC_CONTROLEUR_TREFONDS  = 53744;   // aussi l'objectif de 29329
+    constexpr uint32 NPC_THRALL_PIERRE        = 53755;
+    constexpr uint32 NPC_AGGRA_BOSQUET        = 53895;
+    constexpr uint32 NPC_ELEMENT_PATIENCE     = 53739;
+    constexpr uint32 NPC_PIERRE_PATIENCE      = 53894;   // Corestone of Patience (élite)
+
+    constexpr uint32 SPELL_TREFONDS_POWER_BAR = 99961;   // barre 72
+    constexpr uint32 SPELL_THRALL_EXPLOSION   = 100004;  // Thrall Explosion (visuel)
+
+    // Trône de Therazane (sort 100335) et bosquets de basalte (Thrall : sort 99983, élémentaires de la TDB)
+    Position const PosTroneTherazane  = { 2355.30f, 181.20f, 180.89f, 0.30f };
+    Position const PosThrallPierre    = { 1214.46f, -219.41f, 35.79f, 3.30f };
+    Position const PosArriveeBosquet  = { 1191.20f, -217.40f, 24.00f, 0.0f };
+    Position const PosAggraBosquet    = { 1205.0f,  -214.0f,  30.0f,  6.0f };
+    constexpr float BOSQUET_RAYON = 140.0f;
+    constexpr float BOSQUET_Z_MIN = -20.0f;
+
+    void TeleportTrefonds(Player* player, Position const& pos)
+    {
+        if (player->GetMapId() == 646)
+            TeleportSol(player, pos);
+        else
+            player->TeleportTo(646, pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ() + 1.0f, pos.GetOrientation());
+    }
+}
+
+// 53652 Aggra (Brèche abyssale) : option Terre constante -> Trône de Therazane. Ajoutée au script de la partie 2.
+bool AggraAbimeOptionTerre(Player* player, Creature* me, bool select, uint32 action)
+{
+    if (!select)
+    {
+        if (QueteEnCours(player, QUEST_TERRE_CONSTANTE))
+            AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Aggra, je suis prêt à partir pour le Tréfonds.", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 2);
+        return false;
+    }
+    if (action == GOSSIP_ACTION_INFO_DEF + 2 && QueteEnCours(player, QUEST_TERRE_CONSTANTE))
+    {
+        Parler(me, player, "La Mère de pierre nous attend. Que la terre nous soit favorable.");
+        TeleportTrefonds(player, PosTroneTherazane);
+        return true;
+    }
+    return false;
+}
+
+// 53824 contrôleur (personnel, invisible) : Therazane accepte d'aider, à la remise de Terre constante
+struct npc_azimov_eb_controleur_therazane : public ScriptedAI
+{
+    npc_azimov_eb_controleur_therazane(Creature* creature) : ScriptedAI(creature), _step(0) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        if (summoner->GetTypeId() == TYPEID_PLAYER)
+            _playerGuid = summoner->GetGUID();
+        me->SetDisplayId(DISPLAY_INVISIBLE);
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+        _events.ScheduleEvent(1, 1500);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _events.Update(diff);
+        while (_events.ExecuteEvent())
+        {
+            Player* player = ObjectAccessor::GetPlayer(*me, _playerGuid);
+            if (!player)
+            {
+                me->DespawnOrUnsummon();
+                return;
+            }
+            Creature* therazane = me->FindNearestCreature(NPC_THERAZANE, 80.0f);
+            Creature* aggra = me->FindNearestCreature(NPC_AGGRA_TREFONDS, 80.0f);
+            switch (_step++)
+            {
+                case 0: Parler(therazane, player, "Votre chaman s'est fondu dans la pierre de ce monde. Ce qu'il reste de lui dort sous nos pieds."); _events.ScheduleEvent(1, 6000); break;
+                case 1: Parler(therazane, player, "La terre est patiente, mais même elle entend le cri d'un cœur qui aime."); _events.ScheduleEvent(1, 5500); break;
+                case 2: Parler(therazane, player, "Descendez dans les bosquets de basalte. Je vous ouvrirai le chemin."); _events.ScheduleEvent(1, 5000); break;
+                case 3: Parler(aggra, player, "Il est juste en dessous... Go'el, j'arrive."); _events.ScheduleEvent(1, 3000); break;
+                default: me->DespawnOrUnsummon(); return;
+            }
+        }
+    }
+
+private:
+    EventMap _events;
+    ObjectGuid _playerGuid;
+    uint32 _step;
+};
+
+// 53738 Aggra (Trône de Therazane) : Patience -> bosquets de basalte
+struct npc_azimov_eb_aggra_trefonds : public ScriptedAI
+{
+    npc_azimov_eb_aggra_trefonds(Creature* creature) : ScriptedAI(creature) { }
+
+    void QuestAccept(Player* player, Quest const* quest) override
+    {
+        if (quest->GetQuestId() == QUEST_PATIENCE)
+            Parler(me, player, "Avec la bénédiction de la Mère de pierre, je peux nous mener jusqu'à lui. Dis-moi quand tu es prêt, $n.");
+    }
+
+    bool GossipHello(Player* player) override
+    {
+        player->PrepareQuestMenu(me->GetGUID());
+        if (QueteEnCours(player, QUEST_PATIENCE) && !ControleurActif(player, NPC_CONTROLEUR_TREFONDS))
+            AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Aggra, je suis prêt. Allons rejoindre Thrall.", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 1);
+        SendGossipMenuFor(player, player->GetGossipTextId(me), me);
+        return true;
+    }
+
+    bool GossipSelect(Player* player, uint32 /*menuId*/, uint32 gossipListId) override
+    {
+        uint32 action = player->PlayerTalkClass->GetGossipOptionAction(gossipListId);
+        CloseGossipMenuFor(player);
+        if (action == GOSSIP_ACTION_INFO_DEF + 1 && QueteEnCours(player, QUEST_PATIENCE) && !ControleurActif(player, NPC_CONTROLEUR_TREFONDS))
+        {
+            TeleportTrefonds(player, PosArriveeBosquet);
+            player->SummonCreature(NPC_CONTROLEUR_TREFONDS, PosThrallPierre, TEMPSUMMON_MANUAL_DESPAWN, 0, 0, player->GetGUID());
+        }
+        return true;
+    }
+};
+
+// 53744 contrôleur (personnel, invisible) : barre 72, Thrall prisonnier de la pierre, Aggra
+struct npc_azimov_eb_controleur_trefonds : public ScriptedAI
+{
+    npc_azimov_eb_controleur_trefonds(Creature* creature) : ScriptedAI(creature), _palier(0), _fin(false), _finLine(0), _patient(0) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        if (summoner->GetTypeId() != TYPEID_PLAYER)
+            return;
+        Player* player = summoner->ToPlayer();
+        _playerGuid = player->GetGUID();
+
+        me->SetDisplayId(DISPLAY_INVISIBLE);
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+
+        if (TempSummon* t = SummonPerso(player, NPC_THRALL_PIERRE, PosThrallPierre, 1800000))
+        {
+            t->SetControlled(true, UNIT_STATE_ROOT);
+            _thrallGuid = t->GetGUID();
+        }
+        if (TempSummon* a = SummonPerso(player, NPC_AGGRA_BOSQUET, PosAggraBosquet, 1800000))
+        {
+            a->SetFacingToObject(me);
+            _aggraGuid = a->GetGUID();
+        }
+
+        player->RemoveAurasDueToSpell(SPELL_TREFONDS_POWER_BAR);
+        player->AddAura(SPELL_TREFONDS_POWER_BAR, player);
+        if (player->GetMaxPower(POWER_ALTERNATE_POWER) == 0)
+            player->SetMaxPower(POWER_ALTERNATE_POWER, 100);
+        player->SetPower(POWER_ALTERNATE_POWER, 0);
+
+        _events.ScheduleEvent(1, 1000);    // surveillance
+        _events.ScheduleEvent(2, 3000);    // Aggra : début
+        _events.ScheduleEvent(4, 15000);   // Thrall : « Nous sommes patients. »
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _events.Update(diff);
+        while (uint32 ev = _events.ExecuteEvent())
+        {
+            Player* player = ObjectAccessor::GetPlayer(*me, _playerGuid);
+            if (!player || !player->IsInWorld())
+            {
+                Nettoyer(nullptr);
+                return;
+            }
+            Creature* thrall = ObjectAccessor::GetCreature(*me, _thrallGuid);
+            Creature* aggra = ObjectAccessor::GetCreature(*me, _aggraGuid);
+            switch (ev)
+            {
+                case 1:
+                {
+                    if (_fin)
+                        break;
+                    bool dehors = !player->IsAlive() || player->GetMapId() != me->GetMapId()
+                        || player->GetExactDist2d(&PosThrallPierre) > BOSQUET_RAYON || player->GetPositionZ() < BOSQUET_Z_MIN;
+                    if (dehors || !QueteEnCours(player, QUEST_PATIENCE))
+                    {
+                        if (dehors && QueteEnCours(player, QUEST_PATIENCE))
+                            ChatHandler(player->GetSession()).SendSysMessage("|cffff8000Le lien avec l'esprit de Thrall s'est rompu. Parlez à Aggra, au Trône de Therazane, pour recommencer.|r");
+                        Nettoyer(player);
+                        return;
+                    }
+                    uint32 max = std::max<uint32>(1, player->GetMaxPower(POWER_ALTERNATE_POWER));
+                    uint32 pct = player->GetPower(POWER_ALTERNATE_POWER) * 100 / max;
+                    if (pct >= 100)
+                    {
+                        _fin = true;
+                        _events.CancelEvent(4);
+                        _events.ScheduleEvent(3, 500);
+                        break;
+                    }
+                    static char const* const paliers[] =
+                    {
+                        "Go'el, tu m'entends ? La pierre ne te gardera pas !",
+                        "Nous sommes presque arrivés, $n. Reste encore un peu à mes côtés.",
+                        "Go'el ! Écoute ma voix, rien qu'elle !",
+                    };
+                    uint32 palier = pct / 25;
+                    if (palier > _palier && palier <= 3)
+                    {
+                        _palier = palier;
+                        Parler(aggra, player, paliers[palier - 1]);
+                    }
+                    _events.ScheduleEvent(1, 1000);
+                    break;
+                }
+                case 2:
+                    Parler(aggra, player, "Ces élémentaires veulent le garder figé pour toujours. $n, brise-les !", true);
+                    break;
+                case 4:
+                {
+                    static char const* const patience[] =
+                    {
+                        "Nous sommes patients...",
+                        "Nous sommes la pierre. Nous attendons.",
+                        "Rien ne presse... Nous sommes patients.",
+                    };
+                    Parler(thrall, player, patience[_patient++ % 3]);
+                    _events.ScheduleEvent(4, urand(18000, 25000));
+                    break;
+                }
+                case 3:
+                {
+                    static struct { bool thrall; bool yell; char const* text; uint32 delay; } const finale[] =
+                    {
+                        { true,  true,  "MAINTENANT. ÉVEILLE-TOI.",                                           3500 },
+                        { true,  false, "Aggra... J'ai entendu ta voix... Elle m'appelait...",                5000 },
+                        { false, false, "Tu y es presque, mon amour... Jamais je ne t'abandonnerai !",        5000 },
+                        { true,  true,  "Aaaah ! Le feu... Il m'emporte !",                                   3000 },
+                        { false, false, "Go'el... Retournons auprès de la Mère de pierre, $n.",               4000 },
+                    };
+                    if (_finLine < std::size(finale))
+                    {
+                        auto const& l = finale[_finLine++];
+                        if (_finLine == 1 && thrall)
+                            thrall->CastSpell(thrall, SPELL_THRALL_EXPLOSION, true);
+                        if (_finLine == 4 && thrall)
+                        {
+                            thrall->AddAura(SPELL_THRALL_FEU_AURA, thrall);
+                            thrall->DespawnOrUnsummon(2500);
+                        }
+                        Parler(l.thrall ? thrall : aggra, player, l.text, l.yell);
+                        _events.ScheduleEvent(3, l.delay);
+                        break;
+                    }
+                    if (QueteEnCours(player, QUEST_PATIENCE))
+                        player->KilledMonsterCredit(NPC_CONTROLEUR_TREFONDS);
+                    Nettoyer(player);
+                    TeleportSol(player, PosTroneTherazane);
+                    return;
+                }
+            }
+        }
+    }
+
+    static void Progres(Player* player, Creature* killed)
+    {
+        if (!player->HasAura(SPELL_TREFONDS_POWER_BAR) || !QueteEnCours(player, QUEST_PATIENCE))
+            return;
+        if (killed->GetExactDist2d(&PosThrallPierre) > BOSQUET_RAYON + 20.0f)
+            return;
+        uint32 gain = killed->GetEntry() == NPC_ELEMENT_PATIENCE ? 5 : (killed->GetEntry() == NPC_PIERRE_PATIENCE ? 15 : 0);
+        if (!gain)
+            return;
+        uint32 max = std::max<uint32>(1, player->GetMaxPower(POWER_ALTERNATE_POWER));
+        player->SetPower(POWER_ALTERNATE_POWER, std::min<uint32>(max, player->GetPower(POWER_ALTERNATE_POWER) + gain * max / 100));
+    }
+
+private:
+    void Nettoyer(Player* player)
+    {
+        _events.Reset();
+        if (player)
+        {
+            player->RemoveAurasDueToSpell(SPELL_TREFONDS_POWER_BAR);
+            player->SetPower(POWER_ALTERNATE_POWER, 0);
+        }
+        if (Creature* c = ObjectAccessor::GetCreature(*me, _thrallGuid))
+            c->DespawnOrUnsummon(2000);
+        if (Creature* c = ObjectAccessor::GetCreature(*me, _aggraGuid))
+            c->DespawnOrUnsummon(2000);
+        me->DespawnOrUnsummon(500);
+    }
+
+    EventMap _events;
+    ObjectGuid _playerGuid;
+    ObjectGuid _thrallGuid;
+    ObjectGuid _aggraGuid;
+    uint32 _palier;
+    bool _fin;
+    size_t _finLine;
+    uint32 _patient;
+};
+
 class azimov_liens_elementaires_player : public PlayerScript
 {
 public:
@@ -1162,6 +1485,18 @@ public:
         {
             npc_azimov_eb_controleur_uldum::Progres(killer, killed);
             npc_azimov_eb_controleur_vashjir::Progres(killer, killed);
+            npc_azimov_eb_controleur_trefonds::Progres(killer, killed);
+        }
+    }
+
+    void OnQuestStatusChange(Player* player, uint32 questId) override
+    {
+        // Terre constante rendue à Therazane : dialogue (remplace le sort de récompense 100168)
+        if (questId == QUEST_TERRE_CONSTANTE && player->GetQuestRewardStatus(QUEST_TERRE_CONSTANTE)
+            && !ControleurActif(player, NPC_CONTROLEUR_THERAZANE))
+        {
+            if (Creature* therazane = player->FindNearestCreature(NPC_THERAZANE, 80.0f))
+                player->SummonCreature(NPC_CONTROLEUR_THERAZANE, therazane->GetPosition(), TEMPSUMMON_TIMED_DESPAWN, 60000, 0, player->GetGUID());
         }
     }
 };
@@ -1178,5 +1513,8 @@ void AddSC_azimov_liens_elementaires()
     RegisterCreatureAI(npc_azimov_eb_aggra_abime);
     RegisterCreatureAI(npc_azimov_eb_controleur_vashjir);
     RegisterCreatureAI(npc_azimov_eb_aggra_bulle);
+    RegisterCreatureAI(npc_azimov_eb_controleur_therazane);
+    RegisterCreatureAI(npc_azimov_eb_aggra_trefonds);
+    RegisterCreatureAI(npc_azimov_eb_controleur_trefonds);
     new azimov_liens_elementaires_player();
 }
