@@ -15,8 +15,16 @@
  *          est retenu. Barre de progression 68 (sort 99358) : Essence du Doute 53516 = +5,
  *          Ombre du Doute 53530 = +15. Mort, chute ou sortie de la plateforme = barre remise à zéro.
  *          À 100 : dialogue final, crédit 53518. On rend la quête à Aggra (53519).
- *   Parties suivantes : Vashj'ir (29336, 29328), Tréfonds (29337, 29329), Terres de Feu (29338, 29330),
- *   Serment (29331).
+ * Partie 2 :
+ *   29336 Marées cajoleuses : Aggra (53519, Uldum) emmène le joueur à la Brèche abyssale ; Hydrius (53677)
+ *          parle quand on lui rend la quête.
+ *   29328 Désir : à l'acceptation auprès d'Aggra (53652), contrôleur personnel 53655 : barre 69 (sort 99642),
+ *          Marée du désir 53646 = +5, Vortex du désir 53647 = +15 ; visions à 25 / 50 / 75 % (Doomhammer et
+ *          Varian ; Aggra ; la famille) ; à 100 % crédit 53655, puis Aggra (53670) dérive vers le tourbillon
+ *          dans sa bulle : clic droit pour la libérer -> crédit 53670, Hydrius et l'eau de Thrall concluent.
+ *          Mort, sortie de la zone ou chute dans le tourbillon : on recommence en parlant à Aggra (la part de
+ *          Thrall reste acquise).
+ *   Parties suivantes : Tréfonds (29337, 29329), Terres de Feu (29338, 29330), Serment (29331).
  */
 
 #include "ScriptMgr.h"
@@ -621,6 +629,528 @@ private:
     size_t _finLine;
 };
 
+
+// =====================================================================================================
+// Partie 2 : Vashj'ir — 29336 Marées cajoleuses, 29328 Désir
+// =====================================================================================================
+namespace LiensElementaires
+{
+    constexpr uint32 QUEST_MAREES             = 29336;
+    constexpr uint32 QUEST_DESIR              = 29328;
+
+    constexpr uint32 NPC_HYDRIUS              = 53677;
+    constexpr uint32 NPC_HYDRIUS_SCENE        = 53678;
+    constexpr uint32 NPC_AGGRA_ABIME          = 53652;
+    constexpr uint32 NPC_CONTROLEUR_VASHJIR   = 53655;   // aussi l'objectif 1 de 29328
+    constexpr uint32 NPC_AGGRA_BULLE          = 53670;   // aussi l'objectif 2 de 29328
+    constexpr uint32 NPC_MAREE_DESIR          = 53646;   // Tides of Longing
+    constexpr uint32 NPC_VORTEX_DESIR         = 53647;   // Vortex of Longing (élite)
+    constexpr uint32 NPC_VISION_A_THRALL      = 53657;
+    constexpr uint32 NPC_VISION_A_VARIAN      = 53660;
+    constexpr uint32 NPC_VISION_A_DOOMHAMMER  = 53669;
+    constexpr uint32 NPC_VISION_B_THRALL      = 53663;
+    constexpr uint32 NPC_VISION_B_AGGRA       = 53664;
+    constexpr uint32 NPC_VISION_C_THRALL      = 53667;
+    constexpr uint32 NPC_VISION_C_AGGRA       = 53668;
+    constexpr uint32 NPC_VISION_C_ENFANT_1    = 53665;
+    constexpr uint32 NPC_VISION_C_ENFANT_2    = 53666;
+    constexpr uint32 NPC_THRALL_EAU_FINAL     = 53676;
+
+    constexpr uint32 SPELL_VASHJIR_POWER_BAR  = 99642;   // barre 69
+    constexpr uint32 SPELL_VASHJIR_REVE       = 99698;   // effet d'écran pendant les visions
+
+    // Brèche abyssale (TDB : World Trigger du tourbillon, points des sorts 99661-99703)
+    Position const PosTourbillon      = { -5702.10f, 5354.50f, -1210.0f, 0.0f };
+    Position const PosAggraAbime      = { -5835.42f, 5388.52f, -1213.07f, 6.03f };   // 99697
+    Position const PosArriveeAbime    = { -5848.0f,  5392.0f,  -1214.0f,  6.03f };
+    Position const PosVisionGauche    = { -5701.55f, 5329.55f, -1210.0f, 1.57f };   // Thrall des visions
+    Position const PosVisionDroite    = { -5702.00f, 5398.45f, -1210.0f, 4.71f };   // second acteur
+    Position const PosVisionMilieu    = { -5702.00f, 5373.45f, -1210.0f, 4.71f };   // Doomhammer / enfants
+    Position const PosThrallEauFinal  = { -5731.22f, 5370.68f, -1235.65f, 3.0f };   // 99701
+    Position const PosHydriusFinal    = { -5900.0f,  5398.60f, -1200.95f, 6.1f };   // 99703
+    constexpr float ABIME_RAYON = 260.0f;
+    constexpr float ABIME_Z_MIN = -1320.0f;
+
+    TempSummon* SummonFlottant(Player* player, uint32 entry, Position const& pos, uint32 despawnMs)
+    {
+        TempSummon* s = player->SummonCreature(entry, pos, TEMPSUMMON_TIMED_DESPAWN, despawnMs, 0, player->GetGUID());
+        if (s)
+        {
+            s->SetReactState(REACT_PASSIVE);
+            s->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+            s->SetDisableGravity(true);
+            s->SetSwim(true);
+            s->SetHomePosition(s->GetPosition());
+        }
+        return s;
+    }
+
+    void Parler(Creature* c, Player* player, char const* text, bool yell = false)
+    {
+        if (!c)
+            return;
+        std::string t = text;
+        size_t p = t.find("$n");
+        if (p != std::string::npos)
+            t.replace(p, 2, player->GetName());
+        if (yell)
+            c->Yell(t, LANG_UNIVERSAL, player);
+        else
+            c->Say(t, LANG_UNIVERSAL, player);
+    }
+
+    bool ControleurActif(Player* player, uint32 entry)
+    {
+        std::list<Creature*> l;
+        player->GetCreatureListWithEntryInGrid(l, entry, 500.0f);
+        for (Creature* c : l)
+            if (c->GetPrivateObjectOwner() == player->GetGUID() && c->IsAlive())
+                return true;
+        return false;
+    }
+}
+
+// 53519 Aggra (Uldum, Terrasse des Nuages) : Marées cajoleuses -> Brèche abyssale
+struct npc_azimov_eb_aggra_uldum : public ScriptedAI
+{
+    npc_azimov_eb_aggra_uldum(Creature* creature) : ScriptedAI(creature) { }
+
+    bool GossipHello(Player* player) override
+    {
+        player->PrepareQuestMenu(me->GetGUID());
+        if (QueteEnCours(player, QUEST_MAREES))
+            AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Aggra, je suis prêt à rejoindre la Brèche abyssale.", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 1);
+        SendGossipMenuFor(player, player->GetGossipTextId(me), me);
+        return true;
+    }
+
+    bool GossipSelect(Player* player, uint32 /*menuId*/, uint32 gossipListId) override
+    {
+        uint32 action = player->PlayerTalkClass->GetGossipOptionAction(gossipListId);
+        CloseGossipMenuFor(player);
+        if (action == GOSSIP_ACTION_INFO_DEF + 1 && QueteEnCours(player, QUEST_MAREES))
+        {
+            Parler(me, player, "Go'el nous attend au fond de l'océan. Accroche-toi, $n.");
+            player->TeleportTo(0, PosArriveeAbime.GetPositionX(), PosArriveeAbime.GetPositionY(), PosArriveeAbime.GetPositionZ(), PosArriveeAbime.GetOrientation());
+        }
+        return true;
+    }
+};
+
+// 53677 Hydrius : dialogue quand on lui rend Marées cajoleuses
+struct npc_azimov_eb_hydrius : public ScriptedAI
+{
+    npc_azimov_eb_hydrius(Creature* creature) : ScriptedAI(creature), _step(0) { }
+
+    void QuestReward(Player* player, Quest const* quest, uint32 /*opt*/) override
+    {
+        if (quest->GetQuestId() != QUEST_MAREES)
+            return;
+        _playerGuid = player->GetGUID();
+        _step = 0;
+        _events.Reset();
+        _events.ScheduleEvent(1, 1000);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _events.Update(diff);
+        while (_events.ExecuteEvent())
+        {
+            Player* player = ObjectAccessor::GetPlayer(*me, _playerGuid);
+            if (!player)
+                return;
+            Creature* aggra = me->FindNearestCreature(NPC_AGGRA_ABIME, 60.0f);
+            switch (_step++)
+            {
+                case 0: Parler(me, player, "Je sais pourquoi vous êtes venus. Votre chaman, Go'el, s'est perdu dans les profondeurs obscures."); _events.ScheduleEvent(1, 5500); break;
+                case 1: Parler(me, player, "Ce qui reste de lui ne fait plus que dévorer, comme l'abîme lui-même."); _events.ScheduleEvent(1, 5000); break;
+                case 2: Parler(aggra, player, "Non... L'océan ne l'aura pas. Pas tant que je respire."); _events.ScheduleEvent(1, 4500); break;
+                case 3: Parler(me, player, "Alors hâtez-vous. Ragnaros n'est pas plus mon ami que le vôtre."); break;
+                default: break;
+            }
+        }
+    }
+
+private:
+    EventMap _events;
+    ObjectGuid _playerGuid;
+    uint32 _step;
+};
+
+// 53652 Aggra (Brèche abyssale) : lance Désir à l'acceptation ; option pour recommencer
+struct npc_azimov_eb_aggra_abime : public ScriptedAI
+{
+    npc_azimov_eb_aggra_abime(Creature* creature) : ScriptedAI(creature) { }
+
+    void QuestAccept(Player* player, Quest const* quest) override
+    {
+        if (quest->GetQuestId() == QUEST_DESIR)
+            Lancer(player);
+    }
+
+    bool GossipHello(Player* player) override
+    {
+        player->PrepareQuestMenu(me->GetGUID());
+        if (QueteEnCours(player, QUEST_DESIR) && !ControleurActif(player, NPC_CONTROLEUR_VASHJIR))
+            AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Aggra, je suis prêt. Allons chercher Go'el.", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 1);
+        SendGossipMenuFor(player, player->GetGossipTextId(me), me);
+        return true;
+    }
+
+    bool GossipSelect(Player* player, uint32 /*menuId*/, uint32 gossipListId) override
+    {
+        uint32 action = player->PlayerTalkClass->GetGossipOptionAction(gossipListId);
+        CloseGossipMenuFor(player);
+        if (action == GOSSIP_ACTION_INFO_DEF + 1 && QueteEnCours(player, QUEST_DESIR))
+            Lancer(player);
+        return true;
+    }
+
+    static void Lancer(Player* player)
+    {
+        if (ControleurActif(player, NPC_CONTROLEUR_VASHJIR))
+            return;
+        player->SummonCreature(NPC_CONTROLEUR_VASHJIR, PosTourbillon, TEMPSUMMON_MANUAL_DESPAWN, 0, 0, player->GetGUID());
+    }
+};
+
+// 53655 contrôleur (personnel, invisible) : barre 69, visions, puis Aggra dans sa bulle
+struct npc_azimov_eb_controleur_vashjir : public ScriptedAI
+{
+    enum Phase : uint8 { PHASE_THRALL = 1, PHASE_AGGRA, PHASE_FIN };
+    enum Ev : uint32 { EV_SURVEILLE = 1, EV_VISION, EV_BULLE, EV_DERIVE, EV_FINALE };
+
+    npc_azimov_eb_controleur_vashjir(Creature* creature) : ScriptedAI(creature),
+        _phase(PHASE_THRALL), _vision(0), _visionLine(0), _visionEnCours(false), _finLine(0) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        if (summoner->GetTypeId() != TYPEID_PLAYER)
+            return;
+        Player* player = summoner->ToPlayer();
+        _playerGuid = player->GetGUID();
+
+        me->SetDisplayId(DISPLAY_INVISIBLE);
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+        me->SetDisableGravity(true);
+
+        if (player->GetReqKillOrCastCurrentCount(QUEST_DESIR, NPC_CONTROLEUR_VASHJIR) >= 1)
+        {
+            _phase = PHASE_AGGRA;     // la part de Thrall est déjà faite : directement la bulle
+            _events.ScheduleEvent(EV_BULLE, 2000);
+        }
+        else
+        {
+            player->RemoveAurasDueToSpell(SPELL_VASHJIR_POWER_BAR);
+            player->AddAura(SPELL_VASHJIR_POWER_BAR, player);
+            if (player->GetMaxPower(POWER_ALTERNATE_POWER) == 0)
+                player->SetMaxPower(POWER_ALTERNATE_POWER, 100);
+            player->SetPower(POWER_ALTERNATE_POWER, 0);
+            if (Creature* aggra = player->FindNearestCreature(NPC_AGGRA_ABIME, 80.0f))
+                Parler(aggra, player, "Go'el ! Ces marées se repaissent de tes désirs. $n, repousse-les !", true);
+        }
+        _events.ScheduleEvent(EV_SURVEILLE, 1000);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _events.Update(diff);
+        while (uint32 ev = _events.ExecuteEvent())
+        {
+            Player* player = ObjectAccessor::GetPlayer(*me, _playerGuid);
+            if (!player || !player->IsInWorld())
+            {
+                Nettoyer(nullptr);
+                return;
+            }
+            switch (ev)
+            {
+                case EV_SURVEILLE: Surveiller(player); break;
+                case EV_VISION:    Vision(player); break;
+                case EV_BULLE:     Bulle(player); break;
+                case EV_DERIVE:    Derive(player); break;
+                case EV_FINALE:    Finale(player); break;
+            }
+            if (!me->IsInWorld() || _phase == 0)
+                return;
+        }
+    }
+
+    // appelé par la bulle quand le joueur la touche
+    void AggraLiberee(Player* player)
+    {
+        if (_phase != PHASE_AGGRA)
+            return;
+        _phase = PHASE_FIN;
+        _events.CancelEvent(EV_DERIVE);
+        if (Creature* aggra = ObjectAccessor::GetCreature(*me, _bulleGuid))
+        {
+            aggra->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
+            aggra->GetMotionMaster()->Clear();
+            aggra->GetMotionMaster()->MovePoint(2, PosAggraAbime, false);
+            Parler(aggra, player, "Merci, $n ! J'ai cru que l'abîme allait m'engloutir.");
+        }
+        if (QueteEnCours(player, QUEST_DESIR))
+            player->KilledMonsterCredit(NPC_AGGRA_BULLE);
+        _finLine = 0;
+        _events.ScheduleEvent(EV_FINALE, 6000);
+    }
+
+    // appelé par le PlayerScript
+    static void Progres(Player* player, Creature* killed)
+    {
+        if (!player->HasAura(SPELL_VASHJIR_POWER_BAR) || !QueteEnCours(player, QUEST_DESIR))
+            return;
+        if (killed->GetExactDist2d(&PosTourbillon) > ABIME_RAYON + 20.0f)
+            return;
+        uint32 gain = killed->GetEntry() == NPC_MAREE_DESIR ? 5 : (killed->GetEntry() == NPC_VORTEX_DESIR ? 15 : 0);
+        if (!gain)
+            return;
+        uint32 max = std::max<uint32>(1, player->GetMaxPower(POWER_ALTERNATE_POWER));
+        player->SetPower(POWER_ALTERNATE_POWER, std::min<uint32>(max, player->GetPower(POWER_ALTERNATE_POWER) + gain * max / 100));
+    }
+
+private:
+    bool Dehors(Player* player) const
+    {
+        return !player->IsAlive() || player->GetMapId() != me->GetMapId()
+            || player->GetExactDist2d(&PosTourbillon) > ABIME_RAYON || player->GetPositionZ() < ABIME_Z_MIN;
+    }
+
+    void Surveiller(Player* player)
+    {
+        if (!QueteEnCours(player, QUEST_DESIR) || (Dehors(player) && _phase != PHASE_FIN))
+        {
+            if (QueteEnCours(player, QUEST_DESIR))
+                ChatHandler(player->GetSession()).SendSysMessage("|cffff8000Le lien avec l'esprit de Thrall s'est rompu. Parlez à Aggra à la Brèche abyssale pour recommencer.|r");
+            Nettoyer(player);
+            return;
+        }
+        if (_phase == PHASE_THRALL && !_visionEnCours)
+        {
+            uint32 max = std::max<uint32>(1, player->GetMaxPower(POWER_ALTERNATE_POWER));
+            uint32 pct = player->GetPower(POWER_ALTERNATE_POWER) * 100 / max;
+            if (_vision < 3 && pct >= uint32(_vision + 1) * 25)
+            {
+                _visionEnCours = true;
+                _visionLine = 0;
+                ++_vision;
+                player->AddAura(SPELL_VASHJIR_REVE, player);
+                _events.ScheduleEvent(EV_VISION, 500);
+            }
+            else if (pct >= 100 && _vision >= 3)
+            {
+                player->RemoveAurasDueToSpell(SPELL_VASHJIR_POWER_BAR);
+                player->SetPower(POWER_ALTERNATE_POWER, 0);
+                player->KilledMonsterCredit(NPC_CONTROLEUR_VASHJIR);
+                if (Creature* aggra = player->FindNearestCreature(NPC_AGGRA_ABIME, 120.0f))
+                    Parler(aggra, player, "Je le sens, il revient ! Non... le courant... il m'emporte !", true);
+                _phase = PHASE_AGGRA;
+                _events.ScheduleEvent(EV_BULLE, 3000);
+            }
+        }
+        _events.ScheduleEvent(EV_SURVEILLE, 1000);
+    }
+
+    struct VisionLine { uint8 acteur; char const* text; uint32 delay; };   // acteur : 0 = Thrall, 1 = second, 2 = troisième
+
+    void Vision(Player* player)
+    {
+        static VisionLine const visionA[] =
+        {
+            { 2, "Prends mon armure et mon marteau, Thrall. Désormais, c'est toi qui mènes notre peuple.", 6000 },
+            { 1, "Toujours ta Horde, orc. Toujours tes guerres. Quand cela finira-t-il ?",                5500 },
+            { 0, "Je n'ai jamais voulu de ce fardeau... Je voulais seulement la paix.",                   5000 },
+        };
+        static VisionLine const visionB[] =
+        {
+            { 1, "Pose ce fardeau, Go'el. Tu as assez donné.",                                            5000 },
+            { 0, "Une vie simple... loin des trônes et des guerres. Avec toi.",                           5000 },
+            { 1, "Alors reste. Rien ne t'oblige à repartir.",                                             4500 },
+        };
+        static VisionLine const visionC[] =
+        {
+            { 2, "Père ! Regarde, j'ai appelé le vent !",                                                 4500 },
+            { 1, "Il te ressemble, Go'el. Têtu comme toi.",                                               4500 },
+            { 0, "Une famille... Est-ce donc cela que je désire au fond de moi ?",                        5000 },
+        };
+        VisionLine const* lignes = _vision == 1 ? visionA : (_vision == 2 ? visionB : visionC);
+        size_t nb = 3;
+
+        if (_visionLine == 0)
+        {
+            uint32 entries[3];
+            if (_vision == 1)      { entries[0] = NPC_VISION_A_THRALL; entries[1] = NPC_VISION_A_VARIAN; entries[2] = NPC_VISION_A_DOOMHAMMER; }
+            else if (_vision == 2) { entries[0] = NPC_VISION_B_THRALL; entries[1] = NPC_VISION_B_AGGRA;  entries[2] = 0; }
+            else                   { entries[0] = NPC_VISION_C_THRALL; entries[1] = NPC_VISION_C_AGGRA;  entries[2] = NPC_VISION_C_ENFANT_1; }
+            Position const* pos[3] = { &PosVisionGauche, &PosVisionDroite, &PosVisionMilieu };
+            _acteurs.clear();
+            for (int i = 0; i < 3; ++i)
+            {
+                TempSummon* s = entries[i] ? SummonFlottant(player, entries[i], *pos[i], 40000) : nullptr;
+                _acteurs.push_back(s ? s->GetGUID() : ObjectGuid::Empty);
+            }
+            if (_vision == 3)
+            {
+                Position p = PosVisionMilieu;
+                p.m_positionX += 3.0f;
+                if (TempSummon* s = SummonFlottant(player, NPC_VISION_C_ENFANT_2, p, 40000))
+                    _extras.push_back(s->GetGUID());
+            }
+        }
+
+        if (_visionLine < nb)
+        {
+            VisionLine const& l = lignes[_visionLine++];
+            if (l.acteur < _acteurs.size())
+                Parler(ObjectAccessor::GetCreature(*me, _acteurs[l.acteur]), player, l.text);
+            _events.ScheduleEvent(EV_VISION, l.delay);
+            return;
+        }
+
+        // fin de la vision
+        for (ObjectGuid const& g : _acteurs)
+            if (Creature* c = ObjectAccessor::GetCreature(*me, g))
+                c->DespawnOrUnsummon(1000);
+        for (ObjectGuid const& g : _extras)
+            if (Creature* c = ObjectAccessor::GetCreature(*me, g))
+                c->DespawnOrUnsummon(1000);
+        _acteurs.clear();
+        _extras.clear();
+        player->RemoveAurasDueToSpell(SPELL_VASHJIR_REVE);
+        _visionEnCours = false;
+    }
+
+    void Bulle(Player* player)
+    {
+        if (Creature* old = ObjectAccessor::GetCreature(*me, _bulleGuid))
+            old->DespawnOrUnsummon();
+        TempSummon* aggra = SummonFlottant(player, NPC_AGGRA_BULLE, PosAggraAbime, 600000);
+        if (!aggra)
+            return;
+        aggra->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE);
+        aggra->SetFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
+        aggra->SetWalk(true);
+        _bulleGuid = aggra->GetGUID();
+        Parler(aggra, player, "$n ! À l'aide ! Le tourbillon m'entraîne !", true);
+        Position cible = PosTourbillon;
+        cible.m_positionZ -= 20.0f;
+        aggra->GetMotionMaster()->MovePoint(1, cible, false);
+        _events.ScheduleEvent(EV_DERIVE, 2000);
+    }
+
+    void Derive(Player* player)
+    {
+        Creature* aggra = ObjectAccessor::GetCreature(*me, _bulleGuid);
+        if (!aggra)
+        {
+            _events.ScheduleEvent(EV_BULLE, 5000);
+            return;
+        }
+        if (aggra->GetExactDist2d(&PosTourbillon) < 12.0f)
+        {
+            ChatHandler(player->GetSession()).SendSysMessage("|cffff8000Aggra a été aspirée par le tourbillon... Elle reparaît près de la Brèche : libérez-la à temps (clic droit).|r");
+            aggra->DespawnOrUnsummon();
+            _events.ScheduleEvent(EV_BULLE, 6000);
+            return;
+        }
+        _events.ScheduleEvent(EV_DERIVE, 1000);
+    }
+
+    void Finale(Player* player)
+    {
+        static struct { uint8 qui; char const* text; uint32 delay; } const lignes[] =   // 0 Thrall, 1 Aggra, 2 Hydrius
+        {
+            { 2, "La mer relâche son emprise. Ce fragment de votre chaman vous appartient de nouveau.",  5500 },
+            { 0, "Aggra... Je voulais tout abandonner. Tout, sauf toi.",                                 5000 },
+            { 1, "Alors tiens bon, Go'el. Nous n'en avons pas fini.",                                    4500 },
+            { 1, "L'air, l'eau... et maintenant la terre ?",                                             4000 },
+        };
+        if (_finLine == 0)
+        {
+            if (TempSummon* h = SummonFlottant(player, NPC_HYDRIUS_SCENE, PosHydriusFinal, 40000))
+            {
+                _extras.push_back(h->GetGUID());
+                h->GetMotionMaster()->MovePoint(1, PosAggraAbime.GetPositionX() - 12.0f, PosAggraAbime.GetPositionY() + 4.0f, PosAggraAbime.GetPositionZ() + 3.0f, false);
+            }
+            if (TempSummon* t = SummonFlottant(player, NPC_THRALL_EAU_FINAL, PosThrallEauFinal, 40000))
+            {
+                _extras.push_back(t->GetGUID());
+                t->AddAura(SPELL_THRALL_EAU_AURA, t);
+            }
+        }
+        if (_finLine < std::size(lignes))
+        {
+            auto const& l = lignes[_finLine++];
+            Creature* who = nullptr;
+            for (ObjectGuid const& g : _extras)
+                if (Creature* c = ObjectAccessor::GetCreature(*me, g))
+                    if ((l.qui == 0 && c->GetEntry() == NPC_THRALL_EAU_FINAL) || (l.qui == 2 && c->GetEntry() == NPC_HYDRIUS_SCENE))
+                        who = c;
+            if (l.qui == 1)
+                who = ObjectAccessor::GetCreature(*me, _bulleGuid);
+            Parler(who, player, l.text);
+            _events.ScheduleEvent(EV_FINALE, l.delay);
+            return;
+        }
+        Nettoyer(player);
+    }
+
+    void Nettoyer(Player* player)
+    {
+        _events.Reset();
+        _phase = Phase(0);
+        if (player)
+        {
+            player->RemoveAurasDueToSpell(SPELL_VASHJIR_POWER_BAR);
+            player->RemoveAurasDueToSpell(SPELL_VASHJIR_REVE);
+            player->SetPower(POWER_ALTERNATE_POWER, 0);
+        }
+        for (ObjectGuid const& g : _acteurs)
+            if (Creature* c = ObjectAccessor::GetCreature(*me, g))
+                c->DespawnOrUnsummon(1000);
+        for (ObjectGuid const& g : _extras)
+            if (Creature* c = ObjectAccessor::GetCreature(*me, g))
+                c->DespawnOrUnsummon(2000);
+        if (Creature* c = ObjectAccessor::GetCreature(*me, _bulleGuid))
+            c->DespawnOrUnsummon(2000);
+        me->DespawnOrUnsummon(500);
+    }
+
+    EventMap _events;
+    ObjectGuid _playerGuid;
+    ObjectGuid _bulleGuid;
+    std::vector<ObjectGuid> _acteurs;
+    std::vector<ObjectGuid> _extras;
+    uint8 _phase;
+    uint8 _vision;
+    size_t _visionLine;
+    bool _visionEnCours;
+    size_t _finLine;
+};
+
+// 53670 Aggra dans sa bulle (personnelle) : clic droit pour la libérer
+struct npc_azimov_eb_aggra_bulle : public ScriptedAI
+{
+    npc_azimov_eb_aggra_bulle(Creature* creature) : ScriptedAI(creature) { }
+
+    bool GossipHello(Player* player) override
+    {
+        CloseGossipMenuFor(player);
+        if (me->GetPrivateObjectOwner() != player->GetGUID())
+            return true;
+        std::list<Creature*> l;
+        me->GetCreatureListWithEntryInGrid(l, NPC_CONTROLEUR_VASHJIR, 500.0f);
+        for (Creature* c : l)
+            if (c->GetPrivateObjectOwner() == player->GetGUID())
+                if (npc_azimov_eb_controleur_vashjir* ai = CAST_AI(npc_azimov_eb_controleur_vashjir, c->AI()))
+                    ai->AggraLiberee(player);
+        return true;
+    }
+};
+
 class azimov_liens_elementaires_player : public PlayerScript
 {
 public:
@@ -629,7 +1159,10 @@ public:
     void OnCreatureKill(Player* killer, Creature* killed) override
     {
         if (killer && killed)
+        {
             npc_azimov_eb_controleur_uldum::Progres(killer, killed);
+            npc_azimov_eb_controleur_vashjir::Progres(killer, killed);
+        }
     }
 };
 
@@ -640,5 +1173,10 @@ void AddSC_azimov_liens_elementaires()
     RegisterCreatureAI(npc_azimov_eb_aggra_nordrassil);
     RegisterCreatureAI(npc_azimov_eb_cyclonas);
     RegisterCreatureAI(npc_azimov_eb_controleur_uldum);
+    RegisterCreatureAI(npc_azimov_eb_aggra_uldum);
+    RegisterCreatureAI(npc_azimov_eb_hydrius);
+    RegisterCreatureAI(npc_azimov_eb_aggra_abime);
+    RegisterCreatureAI(npc_azimov_eb_controleur_vashjir);
+    RegisterCreatureAI(npc_azimov_eb_aggra_bulle);
     new azimov_liens_elementaires_player();
 }
