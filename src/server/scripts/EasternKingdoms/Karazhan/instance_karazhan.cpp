@@ -29,6 +29,9 @@ EndScriptData */
 #include "karazhan.h"
 #include "Map.h"
 #include "Random.h"
+#include "Player.h"
+#include "ScriptedCreature.h"
+#include <set>
 
 namespace Karazhan
 {
@@ -75,12 +78,37 @@ public:
             OperaEvent = urand(EVENT_OZ, EVENT_RAJ);
             OzDeathCount = 0;
             OptionalBossCount = 0;
+            chessTeam = TEAM_NEUTRAL;
+            chessPhase = CHESS_PHASE_NOT_STARTED;
+            chessEvent = NOT_STARTED;
+        }
+
+        void Load(char const* data) override
+        {
+            InstanceScript::Load(data);
+            if (GetBossState(DATA_CHESS) == DONE)
+            {
+                chessEvent = DONE;
+                chessPhase = CHESS_PHASE_PVE_FINISHED;
+            }
         }
 
         void OnCreatureCreate(Creature* creature) override
         {
             switch (creature->GetEntry())
             {
+                case NPC_PAWN_H: case NPC_KNIGHT_H: case NPC_QUEEN_H:
+                case NPC_BISHOP_H: case NPC_ROOK_H: case NPC_KING_H:
+                case NPC_PAWN_A: case NPC_KNIGHT_A: case NPC_QUEEN_A:
+                case NPC_BISHOP_A: case NPC_ROOK_A: case NPC_KING_A:
+                    chessPieces.insert(creature->GetGUID());
+                    break;
+                case NPC_ECHO_OF_MEDIVH:
+                    chessMedivh = creature->GetGUID();
+                    break;
+                case NPC_CHESS_EVENT_MEDIVH_CHEAT_FIRES:
+                    chessFires.insert(creature->GetGUID());
+                    break;
                 case NPC_KILREK:
                     KilrekGUID = creature->GetGUID();
                     break;
@@ -143,6 +171,50 @@ public:
         {
             switch (type)
             {
+                case DATA_CHESS_EVENT:
+                    chessEvent = data;
+                    if (data == IN_PROGRESS || data == SPECIAL)
+                    {
+                        DoCastSpellOnPlayers(SPELL_GAME_IN_SESSION);
+                        for (ObjectGuid const& guid : chessPieces)
+                            if (Creature* piece = instance->GetCreature(guid))
+                                if (chessTeam == TEAM_NEUTRAL ||
+                                    (chessTeam == TEAM_ALLIANCE && piece->GetFaction() == CHESS_FACTION_ALLIANCE) ||
+                                    (chessTeam == TEAM_HORDE && piece->GetFaction() == CHESS_FACTION_HORDE))
+                                    piece->SetFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_GOSSIP);
+                    }
+                    else if (data == DONE)
+                    {
+                        // The encounter slot is saved by Azimov; a PvP replay cannot award again.
+                        if (GetBossState(DATA_CHESS) == TO_BE_DECIDED)
+                            SetBossState(DATA_CHESS, NOT_STARTED);
+                        SetBossState(DATA_CHESS, DONE);
+                    }
+                    else
+                        DoRemoveAurasDueToSpellOnPlayers(SPELL_GAME_IN_SESSION);
+                    break;
+                case CHESS_EVENT_TEAM:
+                    chessTeam = data;
+                    break;
+                case DATA_CHESS_GAME_PHASE:
+                    chessPhase = data;
+                    break;
+                case DATA_CHESS_REINIT_PIECES:
+                    for (ObjectGuid const& guid : chessPieces)
+                        if (Creature* piece = instance->GetCreature(guid))
+                        {
+                            piece->RemoveAllAuras();
+                            piece->setDeathState(JUST_RESPAWNED);
+                            piece->SetHealth(piece->GetMaxHealth());
+                            piece->AI()->DoAction(ACTION_CHESS_PIECE_RESET_ORIENTATION);
+                            piece->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+                            piece->AI()->Reset();
+                        }
+                    for (ObjectGuid const& guid : chessFires)
+                        if (Creature* fire = instance->GetCreature(guid))
+                            fire->DespawnOrUnsummon();
+                    chessFires.clear();
+                    break;
                 case DATA_OPERA_OZ_DEATHCOUNT:
                     if (data == SPECIAL)
                         ++OzDeathCount;
@@ -171,7 +243,10 @@ public:
                     break;
                 case DATA_CHESS:
                     if (state == DONE)
+                    {
+                        HandleGameObject(GamesmansExitDoor, true);
                         DoRespawnGameObject(DustCoveredChest, DAY);
+                    }
                     break;
                 default:
                     break;
@@ -214,6 +289,8 @@ public:
                     break;
                 case GO_GAMESMAN_HALL_EXIT_DOOR:
                     GamesmansExitDoor = go->GetGUID();
+                    if (GetBossState(DATA_CHESS) == DONE)
+                        go->SetGoState(GO_STATE_ACTIVE);
                     break;
                 case GO_NETHERSPACE_DOOR:
                     NetherspaceDoor = go->GetGUID();
@@ -257,6 +334,9 @@ public:
         {
             switch (type)
             {
+                case CHESS_EVENT_TEAM: return chessTeam;
+                case DATA_CHESS_GAME_PHASE: return chessPhase;
+                case DATA_CHESS_EVENT: return chessEvent;
                 case DATA_OPERA_PERFORMANCE:
                     return OperaEvent;
                 case DATA_OPERA_OZ_DEATHCOUNT:
@@ -270,6 +350,8 @@ public:
         {
             switch (type)
             {
+                case DATA_ECHO_OF_MEDIVH: return chessMedivh;
+                case DATA_DUST_COVERED_CHEST: return DustCoveredChest;
                 case DATA_KILREK:
                     return KilrekGUID;
                 case DATA_TERESTIAN:
@@ -310,6 +392,9 @@ public:
         }
 
     private:
+        uint32 chessTeam, chessPhase, chessEvent;
+        ObjectGuid chessMedivh;
+        std::set<ObjectGuid> chessPieces, chessFires;
         uint32 OperaEvent;
         uint32 OzDeathCount;
         uint32 OptionalBossCount;

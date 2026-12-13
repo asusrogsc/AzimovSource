@@ -114,6 +114,43 @@ enum KZMisc
     OPTIONAL_BOSS_REQUIRED_DEATH_COUNT = 50
 };
 
+
+// Experimental chess port: private identifiers, distinct from encounter slots.
+enum ChessPortData : uint32
+{
+    CHESS_EVENT_TEAM = 1000, DATA_CHESS_EVENT = 1001,
+    DATA_CHESS_REINIT_PIECES = 1002, DATA_CHESS_GAME_PHASE = 1003,
+    DATA_ECHO_OF_MEDIVH = 1004, DATA_DUST_COVERED_CHEST = 1005
+};
+enum ChessPortCreatures : uint32
+{
+    NPC_ECHO_OF_MEDIVH = 16816, NPC_PAWN_H = 17469, NPC_PAWN_A = 17211,
+    NPC_KNIGHT_H = 21748, NPC_KNIGHT_A = 21664, NPC_QUEEN_H = 21750,
+    NPC_QUEEN_A = 21683, NPC_BISHOP_H = 21747, NPC_BISHOP_A = 21682,
+    NPC_ROOK_H = 21726, NPC_ROOK_A = 21160, NPC_KING_H = 21752,
+    NPC_KING_A = 21684, NPC_CHESS_STATUS_BAR = 22520,
+    NPC_CHESS_EVENT_MEDIVH_CHEAT_FIRES = 22521
+};
+enum ChessPortSpells : uint32
+{
+    SPELL_GAME_IN_SESSION = 39331, SPELL_HAND_OF_MEDIVH = 39339,
+    SPELL_FURY_OF_MEDIVH = 39383
+};
+enum ChessPortPhase : uint32
+{
+    CHESS_PHASE_NOT_STARTED = 0, CHESS_PHASE_PVE_WARMUP = 1,
+    CHESS_PHASE_INPROGRESS_PVE = 2, CHESS_PHASE_FAILED = 3,
+    CHESS_PHASE_PVE_FINISHED = 4, CHESS_PHASE_PVP_WARMUP = 5,
+    CHESS_PHASE_INPROGRESS_PVP = 6
+};
+enum ChessPortFactions : uint32
+{
+    CHESS_FACTION_HORDE = 1689, CHESS_FACTION_ALLIANCE = 1690,
+    CHESS_FACTION_BOTH = 536
+};
+enum ChessPortActions : int32 { ACTION_CHESS_PIECE_RESET_ORIENTATION = 1 };
+#define RegisterKarazhanCreatureAI(ai_name) RegisterCreatureAIWithFactory(ai_name, GetKarazhanAI)
+
 template <class AI, class T>
 inline AI* GetKarazhanAI(T* obj)
 {
