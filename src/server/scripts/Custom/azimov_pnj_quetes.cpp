@@ -684,6 +684,33 @@ public:
     }
 };
 
+// ---------------------------------------------------------------------------
+// Quête 14434 « Rut'theran Village » (fin de Gilnéas) : en la rendant, le joueur doit être emmené
+// au village de Rut'theran (Teldrassil). Rien ne le faisait dans ce fork : on le téléporte au point
+// « AzRuttheran » de game_tele (créé par rutheran_world.sql près de Krennan Aranas), sinon « Ruttheran ».
+// ---------------------------------------------------------------------------
+class azimov_rutheran_player : public PlayerScript
+{
+public:
+    azimov_rutheran_player() : PlayerScript("azimov_rutheran_player") { }
+
+    void OnQuestStatusChange(Player* player, uint32 questId) override
+    {
+        if (questId != 14434 || !player || player->GetQuestStatus(questId) != QUEST_STATUS_REWARDED)
+            return;
+
+        GameTele const* tele = sObjectMgr->GetGameTeleExactName("AzRuttheran");
+        if (!tele)
+            tele = sObjectMgr->GetGameTele("ruttheran");
+        if (!tele)
+        {
+            TC_LOG_ERROR("scripts", "Azimov : quête 14434 rendue mais aucun point game_tele AzRuttheran / Ruttheran");
+            return;
+        }
+        player->TeleportTo(tele->mapId, tele->position_x, tele->position_y, tele->position_z, tele->orientation);
+    }
+};
+
 void AddSC_azimov_pnj_quetes()
 {
     new azimov_pnj_quetes_world();
@@ -691,4 +718,5 @@ void AddSC_azimov_pnj_quetes()
     new azimov_pnj_quetes_commands();
     RegisterSpellScript(spell_azimov_encens_lycanthoth);
     new azimov_lycanthoth_player();
+    new azimov_rutheran_player();
 }
