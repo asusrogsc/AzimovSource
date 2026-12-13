@@ -27285,6 +27285,21 @@ void Player::_LoadRandomBGStatus(PreparedQueryResult result)
         m_IsBGRandomWinner = true;
 }
 
+// Azimov : les héritages comptent selon le niveau du joueur dans la moyenne (outil donjons)
+// 1-60 : niveau + 5 ; 61-70 : 85 -> 115 ; 71-80 : 130 -> 200 ; 81-85 : 280 -> 353
+static uint32 AzimovHeirloomItemLevel(uint8 level)
+{
+    if (level <= 60)
+        return level + 5;
+    if (level <= 70)
+        return 85 + (level - 61) * 30 / 9;
+    if (level <= 80)
+        return 130 + (level - 71) * 70 / 9;
+    if (level <= 85)
+        return 280 + (level - 81) * 73 / 4;
+    return 353;
+}
+
 float Player::GetAverageItemLevel() const
 {
     auto getEffectiveItemLevel = [](uint32 itemLevel, uint32* pValue, uint32* pMinValue)->void
@@ -27333,7 +27348,11 @@ float Player::GetAverageItemLevel() const
             case INVTYPE_2HWEAPON: pEffective = &weapon2HItemLevel; break;
         }
 
-        getEffectiveItemLevel(static_cast<uint32>(itemTemplate->GetBaseItemLevel()), &itemLevelPerInvType[itemTemplate->GetInventoryType()], pEffective);
+        uint32 itemLevel = static_cast<uint32>(itemTemplate->GetBaseItemLevel());
+        if (itemTemplate->GetQuality() == ITEM_QUALITY_HEIRLOOM)
+            itemLevel = std::max(itemLevel, AzimovHeirloomItemLevel(getLevel()));
+
+        getEffectiveItemLevel(itemLevel, &itemLevelPerInvType[itemTemplate->GetInventoryType()], pEffective);
     }
 
     uint32 maxRangedThrownRelicRangedRight = std::max(

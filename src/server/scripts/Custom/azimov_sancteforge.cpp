@@ -16,6 +16,7 @@
 
 #include "ScriptMgr.h"
 #include "Creature.h"
+#include "ObjectAccessor.h"
 #include "Player.h"
 #include "SpellInfo.h"
 #include "SpellScript.h"
@@ -152,18 +153,26 @@ class spell_azimov_jugement_lumiere : public SpellScript
         puissance = std::max(puissance, caster->GetTotalAttackPowerValue(RANGED_ATTACK));
         int32 const degats = std::max<int32>(1, int32(caster->getLevel()) * DEGATS_PAR_NIVEAU + int32(puissance * PART_PUISSANCE));
 
-        // Colonne de Lumière sur le point pendant l'attente (simple visuel, disparaît toute seule)
-        if (TempSummon* repere = caster->SummonCreature(NPC_INVISIBLE_STALKER, point, TEMPSUMMON_TIMED_DESPAWN, uint32(DELAI_FRAPPE.count()) + 500))
-        {
-            repere->SetFaction(caster->GetFaction());
-            repere->CastSpell(repere, SPELL_COLONNE_LUMIERE, true);
-        }
+        // Colonne de Lumière sur le point pendant l'attente. C'est ce repère qui lance la frappe 3 s plus tard,
+        // depuis le point même : 1002667 a une portée « soi-même » (0 m), et le contrôle de portée des sorts
+        // déclenchés la faisait échouer sans bruit quand le joueur la lançait vers un point éloigné.
+        TempSummon* repere = caster->SummonCreature(NPC_INVISIBLE_STALKER, point, TEMPSUMMON_TIMED_DESPAWN, uint32(DELAI_FRAPPE.count()) + 2000);
+        if (!repere)
+            return;
 
-        // la frappe tombe 3 s plus tard (l'événement disparaît avec le lanceur)
-        caster->m_Events.AddEventAtOffset([caster, point, degats]()
+        repere->SetFaction(caster->GetFaction());
+        repere->CastSpell(repere, SPELL_COLONNE_LUMIERE, true);
+
+        ObjectGuid const lanceur = caster->GetGUID();
+        repere->m_Events.AddEventAtOffset([repere, lanceur, point, degats]()
         {
-            if (caster->IsInWorld())
-                caster->CastSpell(point, SPELL_JUGEMENT_FRAPPE, CastSpellExtraArgs(TRIGGERED_FULL_MASK).AddSpellBP0(degats));
+            Unit* owner = ObjectAccessor::GetUnit(*repere, lanceur);
+            if (!owner || !owner->IsInWorld() || owner->GetMap() != repere->GetMap())
+                return;
+            repere->SetFaction(owner->GetFaction());
+            // dégâts attribués au joueur (lanceur d'origine) : combat, butin et crédits pour lui
+            repere->CastSpell(point, SPELL_JUGEMENT_FRAPPE,
+                CastSpellExtraArgs(TRIGGERED_FULL_MASK).SetOriginalCaster(lanceur).AddSpellBP0(degats));
         }, DELAI_FRAPPE);
     }
 
