@@ -22,6 +22,7 @@
  */
 
 #include "ScriptMgr.h"
+#include "Chat.h"
 #include "Creature.h"
 #include "CreatureData.h"
 #include "DatabaseEnv.h"
@@ -33,7 +34,9 @@
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "QuestDef.h"
+#include "RBAC.h"
 #include "Random.h"
+#include "Util.h"
 #include "World.h"
 #include "WorldSession.h"
 #include <mutex>
@@ -399,8 +402,81 @@ public:
     }
 };
 
+// ---------------------------------------------------------------------------
+// Commande joueur .signaler <id_quete | lien de quête> <note libre>
+// Enregistre une quête bloquée dans azimov_signalements (base world) pour les MJ.
+// Permission RBAC_PERM_COMMAND_SAVE (525) : accordée à tous les joueurs.
+// Anti-spam : 1 signalement par quête et par personnage + 10 s entre deux commandes.
+// ---------------------------------------------------------------------------
+class azimov_signaler_commandscript : public CommandScript
+{
+public:
+    azimov_signaler_commandscript() : CommandScript("azimov_signaler_commandscript") { }
+
+    std::vector<ChatCommand> GetCommands() const override
+    {
+        static std::vector<ChatCommand> commandTable =
+        {
+            { "signaler", rbac::RBAC_PERM_COMMAND_SAVE, false, &HandleSignaler, "" },
+        };
+        return commandTable;
+    }
+
+    static bool HandleSignaler(ChatHandler* handler, char const* args)
+    {
+        Player* player = handler->GetSession() ? handler->GetSession()->GetPlayer() : nullptr;
+        if (!player)
+            return false;
+
+        if (!*args)
+        {
+            handler->SendSysMessage("Utilisation : .signaler <id de la quete> <note>");
+            return true;
+        }
+
+        // id simple ou lien de quête (shift-clic)
+        char* idStr = handler->extractKeyFromLink((char*)args, "Hquest");
+        char* noteStr = strtok(nullptr, "");
+        uint32 questId = idStr ? uint32(strtoul(idStr, nullptr, 10)) : 0;
+        if (!questId || !sObjectMgr->GetQuestTemplate(questId))
+        {
+            handler->SendSysMessage("Signalement refuse : quete inconnue.");
+            return true;
+        }
+
+        uint32 guid = player->GetGUID().GetCounter();
+        time_t now = GameTime::GetGameTime();
+        static std::unordered_map<uint32, time_t> lastUse;
+        auto it = lastUse.find(guid);
+        if (it != lastUse.end() && now - it->second < 10)
+        {
+            handler->PSendSysMessage("Patiente encore %u s avant un nouveau signalement.", uint32(10 - (now - it->second)));
+            return true;
+        }
+
+        if (WorldDatabase.PQuery("SELECT 1 FROM azimov_signalements WHERE guid = %u AND quete = %u", guid, questId))
+        {
+            handler->PSendSysMessage("Tu as deja signale la quete %u.", questId);
+            return true;
+        }
+        lastUse[guid] = now;
+
+        std::string note = noteStr ? noteStr : "";
+        utf8truncate(note, 255);            // 255 caractères au plus (coupe proprement l'UTF-8)
+        std::string name = player->GetName();
+        WorldDatabase.EscapeString(note);
+        WorldDatabase.EscapeString(name);
+        WorldDatabase.PExecute("INSERT IGNORE INTO azimov_signalements (quete, guid, joueur, note) VALUES (%u, %u, '%s', '%s')",
+            questId, guid, name.c_str(), note.c_str());
+
+        handler->PSendSysMessage("Signalement enregistre (quete %u). Merci !", questId);
+        return true;
+    }
+};
+
 void AddSC_azimov_quest_fix()
 {
     new azimov_quest_fix_world();
     new azimov_quest_fix_player();
+    new azimov_signaler_commandscript();
 }
