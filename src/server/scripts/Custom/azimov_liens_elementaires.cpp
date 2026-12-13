@@ -31,7 +31,16 @@
  *          Thrall prisonnier de la pierre (53755) et Aggra (53895) personnels, barre 72 (sort 99961),
  *          Élément de patience 53739 = +5, Pierre de patience 53894 = +15 ; « MAINTENANT. ÉVEILLE-TOI. »,
  *          Thrall est arraché par le feu -> crédit 53744, retour au Trône. Échec : on recommence auprès d'Aggra.
- *   Parties suivantes : Terres de Feu (29338, 29330), Serment (29331).
+ * Partie 4 :
+ *   29338 Flamme implacable : option d'Aggra (53738) -> crédit 53738 + Terres de Feu (carte 861, point du
+ *          sort 100508) ; on la rend à Aggra (54014, point du sort 100560).
+ *   29330 Fureur : Aggra (54014) ; contrôleur personnel 53926 : Thrall enchaîné (53905), totems personnels
+ *          Air (ouest), Eau (nord), Terre (est), Feu (près de Thrall) ; barre 78 (sort 100439) ; 5 points par
+ *          élémentaire (Flammes 53929 / Graine 53928 de fureur, personnels) tué à moins de 30 m du totem demandé,
+ *          25 par totem ; mort = retour au début du totem en cours ; finale : les quatre esprits rejoignent
+ *          Thrall (53956-53960) -> crédit 53926 (quête auto-complétable, rendue depuis le journal). Aggra ramène
+ *          ensuite au Mont Hyjal.
+ *   Partie suivante : Serment (29331).
  */
 
 #include "ScriptMgr.h"
@@ -1263,6 +1272,8 @@ private:
     uint32 _step;
 };
 
+bool AggraTrefondsOptionFeu(Player* player, Creature* me, bool select, uint32 action);
+
 // 53738 Aggra (Trône de Therazane) : Patience -> bosquets de basalte
 struct npc_azimov_eb_aggra_trefonds : public ScriptedAI
 {
@@ -1279,6 +1290,7 @@ struct npc_azimov_eb_aggra_trefonds : public ScriptedAI
         player->PrepareQuestMenu(me->GetGUID());
         if (QueteEnCours(player, QUEST_PATIENCE) && !ControleurActif(player, NPC_CONTROLEUR_TREFONDS))
             AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Aggra, je suis prêt. Allons rejoindre Thrall.", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 1);
+        AggraTrefondsOptionFeu(player, me, false, 0);
         SendGossipMenuFor(player, player->GetGossipTextId(me), me);
         return true;
     }
@@ -1292,6 +1304,7 @@ struct npc_azimov_eb_aggra_trefonds : public ScriptedAI
             TeleportTrefonds(player, PosArriveeBosquet);
             player->SummonCreature(NPC_CONTROLEUR_TREFONDS, PosThrallPierre, TEMPSUMMON_MANUAL_DESPAWN, 0, 0, player->GetGUID());
         }
+        AggraTrefondsOptionFeu(player, me, true, action);
         return true;
     }
 };
@@ -1474,6 +1487,415 @@ private:
     uint32 _patient;
 };
 
+
+// =====================================================================================================
+// Partie 4 : Les Terres de Feu (carte 861) — 29338 Flamme implacable, 29330 Fureur
+// =====================================================================================================
+namespace LiensElementaires
+{
+    constexpr uint32 QUEST_FLAMME_IMPLACABLE  = 29338;
+    constexpr uint32 QUEST_FUREUR             = 29330;
+    constexpr uint32 QUEST_SERMENT            = 29331;
+
+    constexpr uint32 NPC_AGGRA_FEU            = 54014;   // valideuse de 29338, donneuse de 29330
+    constexpr uint32 NPC_CONTROLEUR_FEU       = 53926;   // aussi l'objectif de 29330
+    constexpr uint32 NPC_THRALL_FEU_LIE       = 53905;   // Thrall prisonnier des flammes
+    constexpr uint32 NPC_TOTEM_FEU            = 53915;
+    constexpr uint32 NPC_TOTEM_AIR            = 53916;
+    constexpr uint32 NPC_TOTEM_EAU            = 53917;
+    constexpr uint32 NPC_TOTEM_TERRE          = 53918;
+    constexpr uint32 NPC_GRAINE_FUREUR        = 53928;   // Seed of Fury
+    constexpr uint32 NPC_FLAMMES_FUREUR       = 53929;   // Flames of Fury
+    constexpr uint32 NPC_THRALL_F_AIR         = 53956;
+    constexpr uint32 NPC_THRALL_F_EAU         = 53957;
+    constexpr uint32 NPC_THRALL_F_TERRE       = 53958;
+    constexpr uint32 NPC_THRALL_F_FEU         = 53959;
+    constexpr uint32 NPC_THRALL_F_CHAIR       = 53960;
+
+    constexpr uint32 SPELL_FEU_POWER_BAR      = 100439;  // barre 78
+    constexpr uint32 SPELL_RAYON_AIR          = 100417;
+    constexpr uint32 SPELL_RAYON_EAU          = 100419;
+    constexpr uint32 SPELL_RAYON_TERRE        = 100421;
+    constexpr uint32 SPELL_RAYON_FEU          = 100430;
+
+    constexpr uint32 MAP_TERRES_DE_FEU        = 861;
+
+    // Points des sorts de la TDB : arrivée (100508), Aggra (100560), esprits de Thrall (100482-100492)
+    Position const PosArriveeFeu      = { 1447.82f, 341.19f, 49.99f, 5.50f };
+    Position const PosAggraFeu        = { 1450.10f, 343.17f, 51.66f, 5.50f };
+    Position const PosThrallLie       = { 1494.84f, 318.36f, 61.80f, 3.70f };   // Thrall de chair (100492)
+    Position const PosEspritAir       = { 1471.01f, 310.55f, 75.03f, 0.0f };
+    Position const PosEspritEau       = { 1479.10f, 304.69f, 80.50f, 0.0f };
+    Position const PosEspritTerre     = { 1481.76f, 295.15f, 73.96f, 0.0f };
+    Position const PosEspritFeu       = { 1480.37f, 306.43f, 69.25f, 0.0f };
+    // Totems autour de Thrall (x = nord, y = ouest) : Air à l'ouest, Eau au nord, Terre à l'est, Feu près de Thrall.
+    // Estimations : à ajuster ici si un totem tombe dans la lave.
+    Position const PosTotems[4] =
+    {
+        { 1478.0f, 352.0f, 62.0f, 0.0f },   // Air
+        { 1528.0f, 318.0f, 62.0f, 0.0f },   // Eau
+        { 1490.0f, 276.0f, 62.0f, 0.0f },   // Terre
+        { 1486.0f, 324.0f, 62.0f, 0.0f },   // Feu
+    };
+    uint32 const TotemEntries[4] = { NPC_TOTEM_AIR, NPC_TOTEM_EAU, NPC_TOTEM_TERRE, NPC_TOTEM_FEU };
+    uint32 const TotemRayons[4]  = { SPELL_RAYON_AIR, SPELL_RAYON_EAU, SPELL_RAYON_TERRE, SPELL_RAYON_FEU };
+    char const* const TotemNoms[4] = { "de l'Air, à l'ouest", "de l'Eau, au nord", "de la Terre, à l'est", "du Feu, près de Go'el" };
+    constexpr float FEU_RAYON       = 200.0f;
+    constexpr float TOTEM_PORTEE    = 30.0f;
+
+    Position Sol(Player* player, Position pos)
+    {
+        float z = player->GetMapHeight(pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ() + 40.0f);
+        if (z > INVALID_HEIGHT && std::fabs(z - pos.GetPositionZ()) < 45.0f)
+            pos.m_positionZ = z;
+        return pos;
+    }
+}
+
+// 53738 Aggra (Trône de Therazane) : option Flamme implacable -> Terres de Feu. Ajoutée au script de la partie 3.
+bool AggraTrefondsOptionFeu(Player* player, Creature* me, bool select, uint32 action)
+{
+    if (!select)
+    {
+        if (QueteEnCours(player, QUEST_FLAMME_IMPLACABLE))
+            AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Je suis prêt. Partons pour les Terres de Feu.", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 3);
+        return false;
+    }
+    if (action == GOSSIP_ACTION_INFO_DEF + 3 && QueteEnCours(player, QUEST_FLAMME_IMPLACABLE))
+    {
+        Parler(me, player, "Les Terres de Feu sont un endroit dangereux. Reste près de moi, $n.");
+        player->KilledMonsterCredit(NPC_AGGRA_TREFONDS);   // objectif « Se téléporter dans les Terres de Feu »
+        player->TeleportTo(MAP_TERRES_DE_FEU, PosArriveeFeu.GetPositionX(), PosArriveeFeu.GetPositionY(), PosArriveeFeu.GetPositionZ(), PosArriveeFeu.GetOrientation());
+        return true;
+    }
+    return false;
+}
+
+// 54014 Aggra (Terres de Feu) : rend Flamme implacable, lance Fureur ; après Fureur, retour au Mont Hyjal
+struct npc_azimov_eb_aggra_feu : public ScriptedAI
+{
+    npc_azimov_eb_aggra_feu(Creature* creature) : ScriptedAI(creature) { }
+
+    void QuestAccept(Player* player, Quest const* quest) override
+    {
+        if (quest->GetQuestId() == QUEST_FUREUR)
+            Lancer(player);
+    }
+
+    void QuestReward(Player* player, Quest const* quest, uint32 /*opt*/) override
+    {
+        if (quest->GetQuestId() == QUEST_FLAMME_IMPLACABLE)
+            Parler(me, player, "Il est là, enchaîné par les flammes de Ragnaros. Sois prêt, $n.");
+    }
+
+    bool GossipHello(Player* player) override
+    {
+        player->PrepareQuestMenu(me->GetGUID());
+        if (QueteEnCours(player, QUEST_FUREUR) && !ControleurActif(player, NPC_CONTROLEUR_FEU)
+            && player->GetReqKillOrCastCurrentCount(QUEST_FUREUR, NPC_CONTROLEUR_FEU) == 0)
+            AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Aggra, je suis prêt. Libérons Go'el.", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 1);
+        if (player->GetQuestStatus(QUEST_SERMENT) != QUEST_STATUS_NONE && !player->GetQuestRewardStatus(QUEST_SERMENT))
+            AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Retournons à l'Arbre-Monde.", GOSSIP_SENDER_MAIN, GOSSIP_ACTION_INFO_DEF + 2);
+        SendGossipMenuFor(player, player->GetGossipTextId(me), me);
+        return true;
+    }
+
+    bool GossipSelect(Player* player, uint32 /*menuId*/, uint32 gossipListId) override
+    {
+        uint32 action = player->PlayerTalkClass->GetGossipOptionAction(gossipListId);
+        CloseGossipMenuFor(player);
+        if (action == GOSSIP_ACTION_INFO_DEF + 1 && QueteEnCours(player, QUEST_FUREUR))
+            Lancer(player);
+        else if (action == GOSSIP_ACTION_INFO_DEF + 2)
+            player->TeleportTo(1, 5308.0f, -3496.0f, 1577.0f, 5.5f);   // Nordrassil, auprès de Thrall
+        return true;
+    }
+
+    static void Lancer(Player* player)
+    {
+        if (ControleurActif(player, NPC_CONTROLEUR_FEU))
+            return;
+        player->SummonCreature(NPC_CONTROLEUR_FEU, PosThrallLie, TEMPSUMMON_MANUAL_DESPAWN, 0, 0, player->GetGUID());
+    }
+};
+
+// 53926 contrôleur (personnel, invisible) : quatre totems à activer, 25 points chacun, barre 78
+struct npc_azimov_eb_controleur_feu : public ScriptedAI
+{
+    npc_azimov_eb_controleur_feu(Creature* creature) : ScriptedAI(creature), _totem(0), _fin(false), _finLine(0), _mort(false) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        if (summoner->GetTypeId() != TYPEID_PLAYER)
+            return;
+        Player* player = summoner->ToPlayer();
+        _playerGuid = player->GetGUID();
+
+        me->SetDisplayId(DISPLAY_INVISIBLE);
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+
+        if (TempSummon* t = SummonPerso(player, NPC_THRALL_FEU_LIE, PosThrallLie, 3600000))
+        {
+            t->SetControlled(true, UNIT_STATE_ROOT);
+            t->AddAura(SPELL_THRALL_FEU_AURA, t);
+            _thrallGuid = t->GetGUID();
+        }
+        for (int i = 0; i < 4; ++i)
+            if (TempSummon* t = SummonPerso(player, TotemEntries[i], Sol(player, PosTotems[i]), 3600000))
+            {
+                t->SetControlled(true, UNIT_STATE_ROOT);
+                t->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+                _totems[i] = t->GetGUID();
+            }
+
+        player->RemoveAurasDueToSpell(SPELL_FEU_POWER_BAR);
+        player->AddAura(SPELL_FEU_POWER_BAR, player);
+        if (player->GetMaxPower(POWER_ALTERNATE_POWER) == 0)
+            player->SetMaxPower(POWER_ALTERNATE_POWER, 100);
+        player->SetPower(POWER_ALTERNATE_POWER, 0);
+
+        AnnoncerTotem(player);
+        _events.ScheduleEvent(1, 1000);   // surveillance
+        _events.ScheduleEvent(2, 3000);   // élémentaires
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _events.Update(diff);
+        while (uint32 ev = _events.ExecuteEvent())
+        {
+            Player* player = ObjectAccessor::GetPlayer(*me, _playerGuid);
+            if (!player || !player->IsInWorld() || player->GetMapId() != me->GetMapId())
+            {
+                Nettoyer(player);
+                return;
+            }
+            switch (ev)
+            {
+                case 1: if (!Surveiller(player)) return; break;
+                case 2: Renforts(player); _events.ScheduleEvent(2, 6000); break;
+                case 3: if (!Finale(player)) return; break;
+            }
+        }
+    }
+
+    // appelé par le PlayerScript : 5 points par élémentaire tué à moins de 30 m du totem demandé
+    void Tue(Player* player, Creature* killed)
+    {
+        if (_fin || _totem >= 4)
+            return;
+        Creature* totem = ObjectAccessor::GetCreature(*me, _totems[_totem]);
+        if (!totem || killed->GetDistance(totem) > TOTEM_PORTEE)
+        {
+            ChatHandler(player->GetSession()).PSendSysMessage("|cffff8000Trop loin du totem %s.|r", TotemNoms[_totem]);
+            return;
+        }
+        uint32 max = std::max<uint32>(1, player->GetMaxPower(POWER_ALTERNATE_POWER));
+        uint32 palierFin = (_totem + 1) * max / 4;
+        uint32 cur = std::min<uint32>(palierFin, player->GetPower(POWER_ALTERNATE_POWER) + 5 * max / 100);
+        player->SetPower(POWER_ALTERNATE_POWER, cur);
+        if (cur >= palierFin)
+        {
+            if (Creature* thrall = ObjectAccessor::GetCreature(*me, _thrallGuid))
+                totem->CastSpell(thrall, TotemRayons[_totem], true);
+            ++_totem;
+            for (ObjectGuid const& g : _mobs)
+                if (Creature* c = ObjectAccessor::GetCreature(*me, g))
+                    if (c->IsAlive() && !c->IsInCombat())
+                        c->DespawnOrUnsummon();
+            _mobs.clear();
+            if (_totem >= 4)
+            {
+                _fin = true;
+                _events.CancelEvent(2);
+                _events.ScheduleEvent(3, 2000);
+            }
+            else
+                AnnoncerTotem(player);
+        }
+    }
+
+    static npc_azimov_eb_controleur_feu* Pour(Player* player)
+    {
+        std::list<Creature*> l;
+        player->GetCreatureListWithEntryInGrid(l, NPC_CONTROLEUR_FEU, 300.0f);
+        for (Creature* c : l)
+            if (c->GetPrivateObjectOwner() == player->GetGUID())
+                return CAST_AI(npc_azimov_eb_controleur_feu, c->AI());
+        return nullptr;
+    }
+
+private:
+    Creature* Aggra() { return me->FindNearestCreature(NPC_AGGRA_FEU, 120.0f); }
+
+    void AnnoncerTotem(Player* player)
+    {
+        static char const* const lignes[4] =
+        {
+            "Mes totems puisent dans la fureur de ce lieu. Tue les élémentaires près du totem de l'Air, à l'ouest !",
+            "L'Air répond ! Maintenant, le totem de l'Eau, au nord !",
+            "L'Eau coule à nouveau ! Vite, le totem de la Terre, à l'est !",
+            "Il ne reste que le Feu ! Près de Go'el, $n, le dernier totem !",
+        };
+        Parler(Aggra(), player, lignes[_totem], true);
+    }
+
+    bool Surveiller(Player* player)
+    {
+        if (_fin)
+        {
+            _events.ScheduleEvent(1, 1000);
+            return true;
+        }
+        if (!QueteEnCours(player, QUEST_FUREUR) || player->GetExactDist2d(&PosThrallLie) > FEU_RAYON)
+        {
+            if (QueteEnCours(player, QUEST_FUREUR))
+                ChatHandler(player->GetSession()).SendSysMessage("|cffff8000Vous vous êtes trop éloigné de Thrall. Parlez à Aggra pour recommencer.|r");
+            Nettoyer(player);
+            return false;
+        }
+        // mort : retour au début du totem en cours
+        if (!player->IsAlive() && !_mort)
+        {
+            _mort = true;
+            uint32 max = std::max<uint32>(1, player->GetMaxPower(POWER_ALTERNATE_POWER));
+            player->SetPower(POWER_ALTERNATE_POWER, _totem * max / 4);
+        }
+        else if (player->IsAlive() && _mort)
+        {
+            _mort = false;
+            if (!player->HasAura(SPELL_FEU_POWER_BAR))
+                player->AddAura(SPELL_FEU_POWER_BAR, player);
+            uint32 max = std::max<uint32>(1, player->GetMaxPower(POWER_ALTERNATE_POWER));
+            player->SetPower(POWER_ALTERNATE_POWER, _totem * max / 4);
+            AnnoncerTotem(player);
+        }
+        _events.ScheduleEvent(1, 1000);
+        return true;
+    }
+
+    // garde 4 Flammes de fureur (et une Graine par totem) autour du totem demandé
+    void Renforts(Player* player)
+    {
+        if (_totem >= 4 || !player->IsAlive())
+            return;
+        Creature* totem = ObjectAccessor::GetCreature(*me, _totems[_totem]);
+        if (!totem)
+            return;
+        uint32 vivants = 0;
+        for (ObjectGuid const& g : _mobs)
+            if (Creature* c = ObjectAccessor::GetCreature(*me, g))
+                if (c->IsAlive())
+                    ++vivants;
+        for (; vivants < 4; ++vivants)
+        {
+            float a = frand(0.0f, 2.0f * float(M_PI));
+            Position p = { totem->GetPositionX() + 14.0f * std::cos(a), totem->GetPositionY() + 14.0f * std::sin(a), totem->GetPositionZ(), a + float(M_PI) };
+            uint32 entry = (_graines <= _totem) ? NPC_GRAINE_FUREUR : NPC_FLAMMES_FUREUR;
+            if (entry == NPC_GRAINE_FUREUR)
+                ++_graines;
+            if (TempSummon* m = player->SummonCreature(entry, Sol(player, p), TEMPSUMMON_CORPSE_TIMED_DESPAWN, 10000, 0, player->GetGUID()))
+            {
+                _mobs.push_back(m->GetGUID());
+                m->SetHomePosition(m->GetPosition());
+            }
+        }
+    }
+
+    bool Finale(Player* player)
+    {
+        static struct { uint8 qui; bool yell; char const* text; uint32 delay; } const lignes[] =   // 0 Thrall, 1 Aggra
+        {
+            { 1, true,  "Les quatre totems chantent ! Go'el, reviens-moi !",                         4000 },
+            { 0, true,  "L'air... l'eau... la terre... le feu... Je les sens tous à nouveau !",      5000 },
+            { 0, false, "Aggra... C'est ta voix qui m'a guidé à travers chaque tempête.",            5000 },
+            { 1, false, "Et elle te guidera encore. Rentrons, Go'el. Retournons à l'Arbre-Monde.",   5000 },
+            { 0, false, "Rejoins-nous à Nordrassil, $n. Il me reste une promesse à tenir.",          4000 },
+        };
+        Creature* thrall = ObjectAccessor::GetCreature(*me, _thrallGuid);
+        if (_finLine == 0)
+        {
+            player->RemoveAurasDueToSpell(SPELL_FEU_POWER_BAR);
+            player->SetPower(POWER_ALTERNATE_POWER, 0);
+            struct { uint32 entry; Position const* pos; } const esprits[] =
+            {
+                { NPC_THRALL_F_AIR, &PosEspritAir }, { NPC_THRALL_F_EAU, &PosEspritEau },
+                { NPC_THRALL_F_TERRE, &PosEspritTerre }, { NPC_THRALL_F_FEU, &PosEspritFeu },
+            };
+            for (auto const& e : esprits)
+                if (TempSummon* s = SummonFlottant(player, e.entry, *e.pos, 20000))
+                {
+                    s->SetSwim(false);
+                    s->GetMotionMaster()->MovePoint(1, PosThrallLie.GetPositionX(), PosThrallLie.GetPositionY(), PosThrallLie.GetPositionZ() + 2.0f, false);
+                    s->DespawnOrUnsummon(6000);
+                    _extras.push_back(s->GetGUID());
+                }
+            if (Creature* aggra = Aggra())
+                aggra->GetMotionMaster()->MovePoint(1, PosThrallLie.GetPositionX() - 4.0f, PosThrallLie.GetPositionY() + 3.0f, PosThrallLie.GetPositionZ(), true);
+        }
+        if (_finLine == 2 && thrall)
+        {
+            // Thrall de chair, libéré
+            thrall->RemoveAurasDueToSpell(SPELL_THRALL_FEU_AURA);
+            if (TempSummon* chair = SummonPerso(player, NPC_THRALL_F_CHAIR, PosThrallLie, 120000))
+            {
+                thrall->DespawnOrUnsummon(500);
+                _thrallGuid = chair->GetGUID();
+                thrall = chair;
+            }
+        }
+        if (_finLine < std::size(lignes))
+        {
+            auto const& l = lignes[_finLine++];
+            Parler(l.qui == 0 ? thrall : Aggra(), player, l.text, l.yell);
+            _events.ScheduleEvent(3, l.delay);
+            return true;
+        }
+        if (QueteEnCours(player, QUEST_FUREUR))
+            player->KilledMonsterCredit(NPC_CONTROLEUR_FEU);
+        ChatHandler(player->GetSession()).SendSysMessage("|cff00ff00Ouvrez le journal de quêtes pour terminer « Liens élémentaires : Fureur ». Aggra peut ensuite vous ramener au Mont Hyjal.|r");
+        if (Creature* aggra = Aggra())
+            aggra->GetMotionMaster()->MoveTargetedHome();
+        Nettoyer(player);
+        return false;
+    }
+
+    void Nettoyer(Player* player)
+    {
+        _events.Reset();
+        if (player)
+        {
+            player->RemoveAurasDueToSpell(SPELL_FEU_POWER_BAR);
+            player->SetPower(POWER_ALTERNATE_POWER, 0);
+        }
+        for (ObjectGuid const& g : _totems)
+            if (Creature* c = ObjectAccessor::GetCreature(*me, g))
+                c->DespawnOrUnsummon(1000);
+        for (ObjectGuid const& g : _mobs)
+            if (Creature* c = ObjectAccessor::GetCreature(*me, g))
+                c->DespawnOrUnsummon(1000);
+        for (ObjectGuid const& g : _extras)
+            if (Creature* c = ObjectAccessor::GetCreature(*me, g))
+                c->DespawnOrUnsummon(1000);
+        if (Creature* c = ObjectAccessor::GetCreature(*me, _thrallGuid))
+            c->DespawnOrUnsummon(8000);
+        me->DespawnOrUnsummon(500);
+    }
+
+    EventMap _events;
+    ObjectGuid _playerGuid;
+    ObjectGuid _thrallGuid;
+    ObjectGuid _totems[4];
+    std::vector<ObjectGuid> _mobs;
+    std::vector<ObjectGuid> _extras;
+    uint32 _totem;
+    uint32 _graines = 0;
+    bool _fin;
+    size_t _finLine;
+    bool _mort;
+};
+
 class azimov_liens_elementaires_player : public PlayerScript
 {
 public:
@@ -1486,6 +1908,9 @@ public:
             npc_azimov_eb_controleur_uldum::Progres(killer, killed);
             npc_azimov_eb_controleur_vashjir::Progres(killer, killed);
             npc_azimov_eb_controleur_trefonds::Progres(killer, killed);
+            if ((killed->GetEntry() == NPC_FLAMMES_FUREUR || killed->GetEntry() == NPC_GRAINE_FUREUR) && QueteEnCours(killer, QUEST_FUREUR))
+                if (npc_azimov_eb_controleur_feu* feu = npc_azimov_eb_controleur_feu::Pour(killer))
+                    feu->Tue(killer, killed);
         }
     }
 
@@ -1516,5 +1941,7 @@ void AddSC_azimov_liens_elementaires()
     RegisterCreatureAI(npc_azimov_eb_controleur_therazane);
     RegisterCreatureAI(npc_azimov_eb_aggra_trefonds);
     RegisterCreatureAI(npc_azimov_eb_controleur_trefonds);
+    RegisterCreatureAI(npc_azimov_eb_aggra_feu);
+    RegisterCreatureAI(npc_azimov_eb_controleur_feu);
     new azimov_liens_elementaires_player();
 }
