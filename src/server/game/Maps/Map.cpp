@@ -2660,8 +2660,23 @@ Map::EnterState InstanceMap::CannotEnter(Player* player)
     }
 
     // cannot enter while an encounter is in progress (unless this is a relog, in which case it is permitted)
+    // Azimov : sauf si plus aucun joueur vivant n'est dans l'instance (groupe entièrement mort / sorti, ou joueur
+    // seul qui a libéré son esprit) : sans joueur, la carte ne met plus le boss à jour, il restait « en combat »
+    // et le fantôme qui revenait par l'entrée était renvoyé à sa pierre de foyer, toujours mort.
     if (!player->IsLoading() && (IsDungeon() || IsRaid()) && GetInstanceScript() && GetInstanceScript()->IsEncounterInProgress())
-        return CANNOT_ENTER_ZONE_IN_COMBAT;
+    {
+        bool joueurVivant = false;
+        for (MapReference const& ref : GetPlayers())
+            if (Player* p = ref.GetSource())
+                if (p != player && p->IsAlive() && !p->IsGameMaster())
+                {
+                    joueurVivant = true;
+                    break;
+                }
+
+        if (joueurVivant)
+            return CANNOT_ENTER_ZONE_IN_COMBAT;
+    }
 
     // cannot enter if player is permanent saved to a different instance id
     if (InstancePlayerBind* playerBind = player->GetBoundInstance(GetId(), GetDifficulty()))

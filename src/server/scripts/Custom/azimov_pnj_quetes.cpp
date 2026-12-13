@@ -32,6 +32,7 @@
 #include "QuestDef.h"
 #include "RBAC.h"
 #include "SpellAuraDefines.h"
+#include "SpellScript.h"
 #include "TemporarySummon.h"
 #include "Util.h"
 #include "World.h"
@@ -612,9 +613,82 @@ public:
     }
 };
 
+// ---------------------------------------------------------------------------
+// Quêtes 25272 / 25273 « Lycanthoth le Corrupteur » (Mont Hyjal)
+// L'Encens de Lycanthoth (objet 52682, sort 74075) envoie l'événement 24005, qui n'a pas de script
+// dans ce fork : rien n'apparaissait. On fait apparaître Lycanthoth (39446) devant le joueur, puis
+// l'Esprit de Lo'Gosh (39622, fin de quête) à sa mort.
+// ---------------------------------------------------------------------------
+namespace AzLycanthoth
+{
+    constexpr uint32 NPC_LYCANTHOTH     = 39446;
+    constexpr uint32 NPC_ESPRIT_LOGOSH  = 39622;
+    constexpr uint32 QUETE_HORDE        = 25272;
+    constexpr uint32 QUETE_ALLIANCE     = 25273;
+
+    bool APourQuete(Player* player)
+    {
+        return player && (player->GetQuestStatus(QUETE_HORDE) == QUEST_STATUS_INCOMPLETE
+                       || player->GetQuestStatus(QUETE_ALLIANCE) == QUEST_STATUS_INCOMPLETE);
+    }
+}
+
+// 74075 Encens ardent
+class spell_azimov_encens_lycanthoth : public SpellScript
+{
+    void HandleEvent(SpellEffIndex effIndex)
+    {
+        using namespace AzLycanthoth;
+        Player* player = GetCaster() ? GetCaster()->ToPlayer() : nullptr;
+        if (!player)
+            return;
+        PreventHitDefaultEffect(effIndex);
+
+        // déjà là (placé en base ou invoqué par un autre joueur) : il attaque simplement
+        if (Creature* deja = player->FindNearestCreature(NPC_LYCANTHOTH, 60.0f))
+        {
+            if (deja->IsAIEnabled() && !deja->IsInCombat())
+                deja->AI()->AttackStart(player);
+            return;
+        }
+
+        Position pos = player->GetNearPosition(8.0f, 0.0f);
+        if (TempSummon* lyc = player->SummonCreature(NPC_LYCANTHOTH, pos, TEMPSUMMON_TIMED_OR_DEAD_DESPAWN, 300000))
+        {
+            lyc->SetFacingToObject(player);
+            if (lyc->IsAIEnabled())
+                lyc->AI()->AttackStart(player);
+        }
+    }
+
+    void Register() override
+    {
+        OnEffectHit.Register(&spell_azimov_encens_lycanthoth::HandleEvent, EFFECT_0, SPELL_EFFECT_SEND_EVENT);
+    }
+};
+
+class azimov_lycanthoth_player : public PlayerScript
+{
+public:
+    azimov_lycanthoth_player() : PlayerScript("azimov_lycanthoth_player") { }
+
+    // Lycanthoth tué → l'Esprit de Lo'Gosh apparaît (3 min) pour rendre la quête
+    void OnCreatureKill(Player* killer, Creature* killed) override
+    {
+        using namespace AzLycanthoth;
+        if (!killed || killed->GetEntry() != NPC_LYCANTHOTH || !APourQuete(killer))
+            return;
+        if (killed->FindNearestCreature(NPC_ESPRIT_LOGOSH, 60.0f))
+            return;
+        killed->SummonCreature(NPC_ESPRIT_LOGOSH, killed->GetPosition(), TEMPSUMMON_TIMED_DESPAWN, 180000);
+    }
+};
+
 void AddSC_azimov_pnj_quetes()
 {
     new azimov_pnj_quetes_world();
     new azimov_pnj_quetes_player();
     new azimov_pnj_quetes_commands();
+    RegisterSpellScript(spell_azimov_encens_lycanthoth);
+    new azimov_lycanthoth_player();
 }
