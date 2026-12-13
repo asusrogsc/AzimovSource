@@ -58,7 +58,8 @@ enum ChasePositionCheckOptions : uint8
 
 inline void DoMovementInform(Unit* owner, Unit const* target)
 {
-    if (owner->IsCreature())
+    // Azimov : la condition était inversée (return pour toutes les créatures) → aucun MovementInform de poursuite
+    if (!owner->IsCreature())
         return;
 
     if (CreatureAI* AI = owner->ToCreature()->AI())
