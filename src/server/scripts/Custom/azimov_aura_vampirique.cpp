@@ -106,8 +106,59 @@ class spell_azimov_lire_journal : public SpellScript
     }
 };
 
+// ---------------------------------------------------------------------------
+// 1002675 Foulées éternelles (bottes légendaires) : l'aura 330 « incanter en se déplaçant » de famille 0
+// suffit au serveur, mais le client 4.3.4 n'accepte que des sorts de la même famille de classe : il refusait
+// l'incantation en mouvement avant même de l'envoyer. On pose donc en plus la version de la classe du
+// porteur (1002678-1002687, une par famille, dans Spell.dbc client + serveur).
+// ---------------------------------------------------------------------------
+namespace AzFoulees
+{
+    uint32 SortDeClasse(uint8 classe)
+    {
+        switch (classe)
+        {
+            case CLASS_WARRIOR:      return 1002678;
+            case CLASS_PALADIN:      return 1002679;
+            case CLASS_HUNTER:       return 1002680;
+            case CLASS_ROGUE:        return 1002681;
+            case CLASS_PRIEST:       return 1002682;
+            case CLASS_DEATH_KNIGHT: return 1002683;
+            case CLASS_SHAMAN:       return 1002684;
+            case CLASS_MAGE:         return 1002685;
+            case CLASS_WARLOCK:      return 1002686;
+            case CLASS_DRUID:        return 1002687;
+            default:                 return 0;   // chasseur de démons : sorts de famille 0, l'aura de base suffit
+        }
+    }
+}
+
+class spell_azimov_foulees_eternelles : public AuraScript
+{
+    void AfterApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        if (Unit* target = GetTarget())
+            if (uint32 sort = AzFoulees::SortDeClasse(target->getClass()))
+                target->CastSpell(target, sort, true);
+    }
+
+    void AfterRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        if (Unit* target = GetTarget())
+            if (uint32 sort = AzFoulees::SortDeClasse(target->getClass()))
+                target->RemoveAurasDueToSpell(sort);
+    }
+
+    void Register() override
+    {
+        AfterEffectApply.Register(&spell_azimov_foulees_eternelles::AfterApply, EFFECT_0, SPELL_AURA_CAST_WHILE_WALKING, AURA_EFFECT_HANDLE_REAL);
+        AfterEffectRemove.Register(&spell_azimov_foulees_eternelles::AfterRemove, EFFECT_0, SPELL_AURA_CAST_WHILE_WALKING, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
 void AddSC_azimov_aura_vampirique()
 {
     RegisterSpellScript(spell_azimov_aura_vampirique);
     RegisterSpellScript(spell_azimov_lire_journal);
+    RegisterSpellScript(spell_azimov_foulees_eternelles);
 }
