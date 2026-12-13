@@ -7460,7 +7460,7 @@ SpellCastResult Spell::CheckItems(uint32* param1 /*= nullptr*/, uint32* param2 /
                     return SPELL_FAILED_ITEM_NOT_FOUND;
 
                 // required level has to be checked also! Exploit fix
-                if (targetItem->GetTemplate()->GetBaseItemLevel() < m_spellInfo->BaseLevel)
+                if (targetItem->GetEffectiveItemLevel(m_caster->ToPlayer()) < m_spellInfo->BaseLevel)
                     return SPELL_FAILED_LOWLEVEL;
 
                 bool isItemUsable = false;
@@ -7532,7 +7532,7 @@ SpellCastResult Spell::CheckItems(uint32* param1 /*= nullptr*/, uint32* param2 /
                 // Apply item level restriction if the enchanting spell has max level restrition set
                 if (m_CastItem && m_spellInfo->MaxLevel > 0)
                 {
-                    if (int32(item->GetTemplate()->GetBaseItemLevel()) < m_CastItem->GetTemplate()->GetRequiredLevel())
+                    if (int32(item->GetEffectiveItemLevel(player)) < m_CastItem->GetTemplate()->GetRequiredLevel())
                         return SPELL_FAILED_LOWLEVEL;
                     if (item->GetTemplate()->GetBaseItemLevel() > m_spellInfo->MaxLevel)
                         return SPELL_FAILED_HIGHLEVEL;

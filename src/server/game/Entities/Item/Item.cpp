@@ -1336,6 +1336,9 @@ bool Item::HasStats() const
         return true;
 
     ItemTemplate const* proto = GetTemplate();
+    // Azimov : héritages (stats calculées par ScalingStatDistribution) → transmogrification autorisée
+    if (proto->GetScalingStatDistribution())
+        return true;
     for (uint8 i = 0; i < MAX_ITEM_PROTO_STATS; ++i)
         if (proto->GetItemStatValue(i) != 0)
             return true;
@@ -1497,9 +1500,45 @@ uint32 Item::GetSpecialPrice(ItemTemplate const* proto, uint32 minimumPrice /*= 
     return cost;
 }
 
-int32 Item::GetReforgableStat(ItemModType statType) const
+// Azimov : 1-60 niveau + 5 ; 61-70 85 -> 115 ; 71-80 130 -> 200 ; 81-85 280 -> 353
+uint32 Item::GetEffectiveItemLevel(Player const* owner) const
+{
+    uint32 base = GetTemplate()->GetBaseItemLevel();
+    if (GetTemplate()->GetQuality() != ITEM_QUALITY_HEIRLOOM || !owner)
+        return base;
+
+    uint32 level = owner->getLevel();
+    uint32 courbe;
+    if (level <= 60)
+        courbe = level + 5;
+    else if (level <= 70)
+        courbe = 85 + (level - 61) * 30 / 9;
+    else if (level <= 80)
+        courbe = 130 + (level - 71) * 70 / 9;
+    else if (level <= 85)
+        courbe = 280 + (level - 81) * 73 / 4;
+    else
+        courbe = 353;
+    return std::max(base, courbe);
+}
+
+int32 Item::GetReforgableStat(ItemModType statType, Player const* owner /*= nullptr*/) const
 {
     ItemTemplate const* proto = GetTemplate();
+
+    // Azimov : héritages, stats calculées au niveau du porteur (ScalingStatDistribution)
+    if (owner && proto->GetScalingStatDistribution())
+        if (ScalingStatDistributionEntry const* ssd = sScalingStatDistributionStore.LookupEntry(proto->GetScalingStatDistribution()))
+            for (uint32 i = 0; i < MAX_ITEM_PROTO_STATS; ++i)
+            {
+                int32 statID = proto->GetItemStatType(i);
+                if (statID < 0)
+                    statID = ssd->StatID[i];
+                if (statID >= 0 && ItemModType(statID) == statType)
+                    if (int32 val = int32(proto->GetStatValue(i, owner)))
+                        return val;
+            }
+
     for (uint32 i = 0; i < MAX_ITEM_PROTO_STATS; ++i)
         if (ItemModType(proto->GetItemStatType(i)) == statType)
             return proto->GetItemStatValue(i);

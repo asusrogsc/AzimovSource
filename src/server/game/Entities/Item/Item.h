@@ -184,6 +184,8 @@ class TC_GAME_API Item : public Object
         bool IsConjuredConsumable() const { return GetTemplate()->IsConjuredConsumable(); }
         bool IsRangedWeapon() const { return GetTemplate()->IsRangedWeapon(); }
         uint32 GetItemLevel() const { return GetTemplate()->GetBaseItemLevel(); }
+        // Azimov : niveau d'objet d'un héritage selon le niveau du porteur (même courbe que la moyenne d'ilvl)
+        uint32 GetEffectiveItemLevel(Player const* owner) const;
         uint32 GetDisplayId() const { return GetTemplate()->GetDisplayID(); }
 
 
@@ -228,7 +230,7 @@ class TC_GAME_API Item : public Object
 
         static uint32 GetSellPrice(ItemTemplate const* proto, bool& success);
 
-        int32 GetReforgableStat(ItemModType statType) const;
+        int32 GetReforgableStat(ItemModType statType, Player const* owner = nullptr) const;
 
     private:
         std::string m_text;

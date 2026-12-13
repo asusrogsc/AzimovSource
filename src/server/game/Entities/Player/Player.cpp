@@ -8351,6 +8351,10 @@ void Player::_ApplyAllLevelScaleItemMods(bool apply)
                 continue;
 
             _ApplyItemBonuses(proto, i, apply, true);
+
+            // Azimov : la retouche d'un héritage dépend du niveau → retirée à l'ancien niveau, remise au nouveau
+            if (proto->GetScalingStatDistribution() && m_items[i]->GetEnchantmentId(REFORGE_ENCHANTMENT_SLOT))
+                ApplyReforgeEnchantment(m_items[i], apply);
         }
     }
 }
@@ -12691,7 +12695,7 @@ void Player::ApplyReforgeEnchantment(Item* item, bool apply)
     if (!reforge)
         return;
 
-    float removeValue = item->GetReforgableStat(ItemModType(reforge->Source_stat)) * reforge->Source_multiplier;
+    float removeValue = item->GetReforgableStat(ItemModType(reforge->Source_stat), this) * reforge->Source_multiplier;
     float addValue = removeValue * reforge->Target_multiplier;
 
     switch (reforge->Source_stat)

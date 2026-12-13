@@ -1476,7 +1476,7 @@ void WorldSession::HandleReforgeItemOpcode(WorldPackets::Reforge::ReforgeItem& p
     }
 
     // Packet spoofing check. The client does not allow reforging reforging items below item level 200
-    if (item->GetItemLevel() < 200)
+    if (item->GetEffectiveItemLevel(player) < 200)
     {
         TC_LOG_ERROR("network", "WORLD: HandleReforgeItemOpcode - Player (Guid: %u Name: %s) tried to reforge an item item (Entry: %u) below item level 200. Probably cheater.", player->GetGUID().GetCounter(), player->GetName().c_str(), item->GetEntry());
         SendReforgeResult(false);
@@ -1515,7 +1515,7 @@ void WorldSession::HandleReforgeItemOpcode(WorldPackets::Reforge::ReforgeItem& p
         return;
     }
 
-    if (!item->GetReforgableStat(ItemModType(stats->Source_stat)) || item->GetReforgableStat(ItemModType(stats->Target_stat))) // Cheating, you cant reforge to a stat that the item already has, nor reforge from a stat that the item does not have
+    if (!item->GetReforgableStat(ItemModType(stats->Source_stat), player) || item->GetReforgableStat(ItemModType(stats->Target_stat), player)) // Cheating, you cant reforge to a stat that the item already has, nor reforge from a stat that the item does not have
     {
         SendReforgeResult(false);
         return;
