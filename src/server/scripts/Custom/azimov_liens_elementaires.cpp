@@ -40,7 +40,11 @@
  *          25 par totem ; mort = retour au début du totem en cours ; finale : les quatre esprits rejoignent
  *          Thrall (53956-53960) -> crédit 53926 (quête auto-complétable, rendue depuis le journal). Aggra ramène
  *          ensuite au Mont Hyjal.
- *   Partie suivante : Serment (29331).
+ * Partie 5 :
+ *   29331 Le serment : acceptée automatiquement après Fureur, rendue à Thrall (54168) sous l'Arbre-Monde ;
+ *          à la remise, contrôleur personnel 54181 (point du sort 100807) : Aggra (54171), Jaina, Tyrande,
+ *          Malfurion, Alexstrasza et Ysera ; Thrall fait sa demande, Aggra accepte (pluie de roses 100815,
+ *          feux d'artifice 100817).
  */
 
 #include "ScriptMgr.h"
@@ -1896,6 +1900,134 @@ private:
     bool _mort;
 };
 
+
+// =====================================================================================================
+// Partie 5 : Nordrassil — 29331 Le serment
+// =====================================================================================================
+namespace LiensElementaires
+{
+    constexpr uint32 NPC_THRALL_SERMENT       = 54168;   // valideur de 29331 (placé par la base)
+    constexpr uint32 NPC_AGGRA_SERMENT        = 54171;
+    constexpr uint32 NPC_CONTROLEUR_SERMENT   = 54181;
+    constexpr uint32 NPC_SERMENT_TYRANDE      = 54179;
+    constexpr uint32 NPC_SERMENT_JAINA        = 54180;
+
+    constexpr uint32 SPELL_CASCADE_ROSES      = 100815;
+    constexpr uint32 SPELL_FEUX_ARTIFICE      = 100817;
+
+    // Sort 100807 (contrôleur du Serment) : sous l'Arbre-Monde
+    Position const PosSerment         = { 5354.50f, -3487.40f, 1570.70f, 0.0f };
+    Position const PosSermentAggra    = { 5355.5f,  -3485.5f,  1570.7f,  3.93f };
+    Position const PosSermentInvites[5] =
+    {
+        { 5346.0f, -3480.0f, 1571.0f, 5.60f },   // Jaina
+        { 5348.5f, -3477.0f, 1571.0f, 5.40f },   // Tyrande
+        { 5351.5f, -3475.5f, 1571.0f, 5.10f },   // Malfurion
+        { 5362.0f, -3480.0f, 1571.0f, 3.90f },   // Alexstrasza
+        { 5363.0f, -3484.5f, 1571.0f, 3.60f },   // Ysera
+    };
+    uint32 const SermentInvites[5] = { NPC_SERMENT_JAINA, NPC_SERMENT_TYRANDE, NPC_INTRO_MALFURION, NPC_INTRO_ALEXSTRASZA, NPC_INTRO_YSERA };
+}
+
+// 54181 contrôleur (personnel, invisible) : la demande de Thrall, à la remise du Serment
+struct npc_azimov_eb_controleur_serment : public ScriptedAI
+{
+    npc_azimov_eb_controleur_serment(Creature* creature) : ScriptedAI(creature), _line(0) { }
+
+    void IsSummonedBy(Unit* summoner) override
+    {
+        if (summoner->GetTypeId() != TYPEID_PLAYER)
+            return;
+        Player* player = summoner->ToPlayer();
+        _playerGuid = player->GetGUID();
+        me->SetDisplayId(DISPLAY_INVISIBLE);
+        me->SetReactState(REACT_PASSIVE);
+        me->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC);
+
+        if (TempSummon* a = SummonPerso(player, NPC_AGGRA_SERMENT, PosSermentAggra, 150000))
+            _acteurs[1] = a->GetGUID();
+        for (int i = 0; i < 5; ++i)
+            if (TempSummon* g = SummonPerso(player, SermentInvites[i], PosSermentInvites[i], 150000))
+                _invites[i] = g->GetGUID();
+        _events.ScheduleEvent(1, 2500);
+    }
+
+    void UpdateAI(uint32 diff) override
+    {
+        _events.Update(diff);
+        while (_events.ExecuteEvent())
+        {
+            Player* player = ObjectAccessor::GetPlayer(*me, _playerGuid);
+            if (!player || player->GetDistance(me) > 150.0f)
+            {
+                Fin();
+                return;
+            }
+            // 0 Thrall, 1 Aggra, 2 Jaina, 3 Tyrande, 4 Malfurion, 5 Alexstrasza, 6 Ysera
+            static struct { uint8 qui; char const* text; uint32 delay; uint8 effet; } const lignes[] =
+            {
+                { 0, "Merci d'être venus. Et merci à toi, $n : sans toi, je serais encore dispersé aux quatre vents.", 6000, 0 },
+                { 0, "Aggra... Quand j'étais perdu, c'est ta voix que j'ai suivie. Dans le doute, dans le désir, dans la pierre et dans le feu.", 7000, 0 },
+                { 1, "Je te l'ai dit, Go'el. Je ne t'abandonnerai jamais.", 4500, 0 },
+                { 0, "Alors je te le demande devant l'Arbre-Monde et devant nos amis : veux-tu partager ma vie, pour toutes les saisons à venir ?", 7000, 0 },
+                { 1, "Espèce de grand idiot têtu... Oui. Mille fois oui.", 4500, 1 },
+                { 2, "Je n'aurais jamais cru voir ce jour. Félicitations, Thrall.", 4500, 0 },
+                { 3, "Qu'Elune bénisse votre union.", 4000, 0 },
+                { 4, "La nature elle-même se réjouit. Nordrassil vous salue.", 4500, 0 },
+                { 5, "La vie trouve toujours son chemin. Que la vôtre soit longue et heureuse.", 5000, 2 },
+                { 6, "Le Rêve gardera longtemps le souvenir de ce moment.", 4500, 0 },
+                { 0, "$n, la Terre-Mère n'oubliera pas ce que tu as fait. Ni moi.", 5000, 0 },
+            };
+            if (_line >= std::size(lignes))
+            {
+                Fin();
+                return;
+            }
+            auto const& l = lignes[_line++];
+            Creature* who = nullptr;
+            if (l.qui == 0)
+                who = me->FindNearestCreature(NPC_THRALL_SERMENT, 40.0f);
+            else if (l.qui == 1)
+                who = ObjectAccessor::GetCreature(*me, _acteurs[1]);
+            else
+                who = ObjectAccessor::GetCreature(*me, _invites[l.qui - 2]);
+            Parler(who, player, l.text);
+            if (l.effet == 1)
+            {
+                if (Creature* a = ObjectAccessor::GetCreature(*me, _acteurs[1]))
+                    a->HandleEmoteCommand(EMOTE_ONESHOT_CHEER);
+                player->CastSpell(player, SPELL_CASCADE_ROSES, true);
+            }
+            else if (l.effet == 2)
+            {
+                me->CastSpell(me, SPELL_FEUX_ARTIFICE, true);
+                for (ObjectGuid const& g : _invites)
+                    if (Creature* c = ObjectAccessor::GetCreature(*me, g))
+                        c->HandleEmoteCommand(EMOTE_ONESHOT_APPLAUD);
+            }
+            _events.ScheduleEvent(1, l.delay);
+        }
+    }
+
+private:
+    void Fin()
+    {
+        _events.Reset();
+        for (ObjectGuid const& g : _invites)
+            if (Creature* c = ObjectAccessor::GetCreature(*me, g))
+                c->DespawnOrUnsummon(4000);
+        if (Creature* c = ObjectAccessor::GetCreature(*me, _acteurs[1]))
+            c->DespawnOrUnsummon(4000);
+        me->DespawnOrUnsummon(5000);
+    }
+
+    EventMap _events;
+    ObjectGuid _playerGuid;
+    ObjectGuid _acteurs[2];
+    ObjectGuid _invites[5];
+    size_t _line;
+};
+
 class azimov_liens_elementaires_player : public PlayerScript
 {
 public:
@@ -1916,6 +2048,11 @@ public:
 
     void OnQuestStatusChange(Player* player, uint32 questId) override
     {
+        // Le serment rendu à Thrall : la demande (remplace le sort de récompense 100807)
+        if (questId == QUEST_SERMENT && player->GetQuestRewardStatus(QUEST_SERMENT)
+            && !ControleurActif(player, NPC_CONTROLEUR_SERMENT))
+            player->SummonCreature(NPC_CONTROLEUR_SERMENT, PosSerment, TEMPSUMMON_TIMED_DESPAWN, 150000, 0, player->GetGUID());
+
         // Terre constante rendue à Therazane : dialogue (remplace le sort de récompense 100168)
         if (questId == QUEST_TERRE_CONSTANTE && player->GetQuestRewardStatus(QUEST_TERRE_CONSTANTE)
             && !ControleurActif(player, NPC_CONTROLEUR_THERAZANE))
@@ -1943,5 +2080,6 @@ void AddSC_azimov_liens_elementaires()
     RegisterCreatureAI(npc_azimov_eb_controleur_trefonds);
     RegisterCreatureAI(npc_azimov_eb_aggra_feu);
     RegisterCreatureAI(npc_azimov_eb_controleur_feu);
+    RegisterCreatureAI(npc_azimov_eb_controleur_serment);
     new azimov_liens_elementaires_player();
 }
