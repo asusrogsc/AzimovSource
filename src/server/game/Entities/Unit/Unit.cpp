@@ -11307,9 +11307,11 @@ bool Unit::SetCharmedBy(Unit* charmer, CharmType type, AuraApplication const* au
     if (aurApp && aurApp->GetRemoveMode().HasAnyFlag())
     {
         // properly clean up charm changes up to this point to avoid leaving the unit in partially charmed state
-        SetFaction(_oldFactionId);
+        // Azimov : à ce stade le charme n'est pas encore posé (SetCharm(true) vient après) ; l'ancien
+        // SetCharm(false) faisait planter le serveur (assertion) et _oldFactionId n'était pas encore rempli.
         GetMotionMaster()->InitDefault();
-        charmer->SetCharm(this, false);
+        if (charmer->GetCharmedGUID() == GetGUID())
+            charmer->SetCharm(this, false);
         return false;
     }
 

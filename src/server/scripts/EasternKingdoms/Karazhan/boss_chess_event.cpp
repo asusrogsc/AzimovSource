@@ -2122,8 +2122,31 @@ struct npc_chess_medivh_fire : public ScriptedAI
     void UpdateAI(uint32 /*diff*/) override { }
 };
 
+// 30019 « Contrôler pièce » (client 4.3.4) : effet 0 = vue liée, 1 = périodique sur le joueur, 2 = charme.
+// Dans ce cœur, l'effet 0 s'applique avant le charme : Unit::SetCharmedBy appelle alors StopCastingBindSight,
+// qui retire l'aura en plein charme -> assertion dans Unit::SetCharm (plantage en prenant le roi).
+// On ne laisse donc pas l'effet 0 agir : la vue est donnée au joueur une fois le charme posé.
 class spell_control_piece : public AuraScript
 {
+    void HandleBindSightApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        PreventDefaultAction();
+    }
+
+    void HandleBindSightRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        PreventDefaultAction();
+        if (Player* player = GetCaster() ? GetCaster()->ToPlayer() : nullptr)
+            if (player->GetViewpoint() == GetTarget())
+                player->SetViewpoint(GetTarget(), false);
+    }
+
+    void HandleCharmApplied(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        if (Player* player = GetCaster() ? GetCaster()->ToPlayer() : nullptr)
+            if (GetTarget()->GetCharmerGUID() == player->GetGUID() && !player->GetViewpoint())
+                player->SetViewpoint(GetTarget(), true);
+    }
 
     void HandleEffectRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
     {
@@ -2135,6 +2158,9 @@ class spell_control_piece : public AuraScript
 
     void Register() override
     {
+        OnEffectApply.Register(&spell_control_piece::HandleBindSightApply, EFFECT_0, SPELL_AURA_BIND_SIGHT, AURA_EFFECT_HANDLE_REAL);
+        OnEffectRemove.Register(&spell_control_piece::HandleBindSightRemove, EFFECT_0, SPELL_AURA_BIND_SIGHT, AURA_EFFECT_HANDLE_REAL);
+        AfterEffectApply.Register(&spell_control_piece::HandleCharmApplied, EFFECT_2, SPELL_AURA_MOD_CHARM, AURA_EFFECT_HANDLE_REAL);
         OnEffectRemove.Register(&spell_control_piece::HandleEffectRemove, EFFECT_1, SPELL_AURA_PERIODIC_DUMMY, AURA_EFFECT_HANDLE_REAL);
     }
 };
