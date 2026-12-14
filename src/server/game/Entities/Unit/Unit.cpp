@@ -809,6 +809,55 @@ namespace
 
         return float(passif->GetAmount());
     }
+
+    // -----------------------------------------------------------------------
+    // Azimov : Lance du piégeur ardent (passifs 1002695 = légendaire, 1002696 = qualité 8)
+    // Une attaque de mêlée ou à distance qui touche pose au hasard un piège armé aux pieds de la cible
+    // (sorts du Lanceur de pièges : explosif, immolation, glace, serpents) ; délai = montant de l'effet 0 (10 s / 8 s).
+    // -----------------------------------------------------------------------
+    constexpr uint32 AZ_PIEGES_LEGENDAIRE = 1002695;
+    constexpr uint32 AZ_PIEGES_QUALITE8   = 1002696;
+    constexpr uint32 AZ_PIEGES_SORTS[4]   = { 82938 /*explosif*/, 82944 /*immolation*/, 82940 /*glace*/, 82949 /*serpents*/ };
+
+    std::unordered_map<uint64, uint32> sAzPiegesDernier;   // joueur -> dernier piège posé (ms), protégé par sAzGivreLock
+
+    void AzimovPieges(Unit* attacker, Unit* victim, DamageEffectType damagetype, SpellInfo const* spellProto)
+    {
+        if (!attacker || !victim || attacker == victim || !victim->IsAlive())
+            return;
+
+        if (damagetype != DIRECT_DAMAGE && damagetype != SPELL_DIRECT_DAMAGE)
+            return;
+
+        // attaque blanche (pas de sort) ou technique de mêlée / à distance
+        if (spellProto && spellProto->DmgClass != SPELL_DAMAGE_CLASS_MELEE && spellProto->DmgClass != SPELL_DAMAGE_CLASS_RANGED)
+            return;
+
+        Player* player = attacker->ToPlayer();
+        if (!player)
+            return;
+
+        AuraEffect const* passif = player->GetAuraEffect(AZ_PIEGES_QUALITE8, EFFECT_0);
+        if (!passif)
+            passif = player->GetAuraEffect(AZ_PIEGES_LEGENDAIRE, EFFECT_0);
+        if (!passif)
+            return;
+
+        if (victim->GetMap() != player->GetMap() || !player->IsValidAttackTarget(victim))
+            return;
+
+        uint32 const delai = uint32(std::max<int32>(1, passif->GetAmount())) * IN_MILLISECONDS;
+        uint32 const now = GameTime::GetGameTimeMS();
+        {
+            std::lock_guard<std::mutex> guard(sAzGivreLock);
+            auto itr = sAzPiegesDernier.find(player->GetGUID().GetRawValue());
+            if (itr != sAzPiegesDernier.end() && now - itr->second < delai)
+                return;
+            sAzPiegesDernier[player->GetGUID().GetRawValue()] = now;
+        }
+
+        player->CastSpell(victim->GetPosition(), AZ_PIEGES_SORTS[urand(0, 3)], true);
+    }
 }
 
 /*static*/ void Unit::DealDamageMods(Unit const* victim, uint32& damage, uint32* absorb)
@@ -849,6 +898,8 @@ namespace
 
     // Azimov : Épaulières du givre éternel
     AzimovGivre(attacker, victim, damage);
+    // Azimov : Lance du piégeur ardent
+    AzimovPieges(attacker, victim, damagetype, spellProto);
 
     if (victim->GetTypeId() == TYPEID_PLAYER)
     {
