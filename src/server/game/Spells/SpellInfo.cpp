@@ -481,6 +481,12 @@ bool SpellEffectInfo::ScalesWithCreatureLevel() const
 
 int32 SpellEffectInfo::CalcValue(WorldObject const* caster /*= nullptr*/, int32 const* bp /*= nullptr*/, Unit const* target /*= nullptr*/) const
 {
+    // Azimov : un objet posé par un joueur (pièges du chasseur, Lance du piégeur ardent...) calcule ses valeurs
+    // avec le niveau de son propriétaire, pas avec le niveau du sort (dégâts quasi nuls au niveau 85 sinon).
+    if (caster && caster->IsGameObject())
+        if (Unit const* owner = caster->GetOwner())
+            caster = owner;
+
     float basePointsPerLevel = RealPointsPerLevel;
     // TODO: this needs to be a float, not rounded
     int basePoints = CalcBaseValue(caster, target);
@@ -543,6 +549,11 @@ int32 SpellEffectInfo::CalcValue(WorldObject const* caster /*= nullptr*/, int32 
 
 int32 SpellEffectInfo::CalcBaseValue(WorldObject const* caster, Unit const* target) const
 {
+    // Azimov : voir CalcValue (objet posé par un joueur -> niveau du propriétaire)
+    if (caster && caster->IsGameObject())
+        if (Unit const* owner = caster->GetOwner())
+            caster = owner;
+
     if (Scaling.Coefficient != 0.0f)
     {
         uint32 level = _spellInfo->SpellLevel;
