@@ -36,13 +36,18 @@ class go_main_chambers_access_panel : public GameObjectScript
 
             InstanceScript* instance;
 
+            // Azimov : l'ancien code passait le boss de DONE à SPECIAL, ce que InstanceScript::SetBossState refuse
+            // (« back to SPECIAL ... Blocked! ») : la porte ne s'ouvrait jamais. On note l'usage du panneau à part.
             bool GossipHello(Player* /*player*/) override
             {
-                if (me->GetEntry() == GO_ACCESS_PANEL_HYDRO && (instance->GetBossState(DATA_HYDROMANCER_THESPIA) == DONE || instance->GetBossState(DATA_HYDROMANCER_THESPIA) == SPECIAL))
-                    instance->SetBossState(DATA_HYDROMANCER_THESPIA, SPECIAL);
+                if (!instance)
+                    return true;
 
-                if (me->GetEntry() == GO_ACCESS_PANEL_MEK && (instance->GetBossState(DATA_MEKGINEER_STEAMRIGGER) == DONE || instance->GetBossState(DATA_MEKGINEER_STEAMRIGGER) == SPECIAL))
-                    instance->SetBossState(DATA_MEKGINEER_STEAMRIGGER, SPECIAL);
+                uint32 const boss = me->GetEntry() == GO_ACCESS_PANEL_HYDRO ? DATA_HYDROMANCER_THESPIA : DATA_MEKGINEER_STEAMRIGGER;
+                if (instance->GetBossState(boss) != DONE)
+                    return true;   // boss encore en vie : panneau sans effet
+
+                instance->SetData(me->GetEntry() == GO_ACCESS_PANEL_HYDRO ? DATA_ACCESS_PANEL_HYDRO : DATA_ACCESS_PANEL_MEK, DONE);
 
                 me->SetFlag(GAMEOBJECT_FLAGS, GO_FLAG_NOT_SELECTABLE);
                 me->SetGoState(GO_STATE_ACTIVE);
@@ -77,6 +82,8 @@ class instance_steam_vault : public InstanceMapScript
                 LoadObjectData(nullptr, gameObjectData);
 
                 DistillerState       = 0;
+                _panelHydroUsed      = false;
+                _panelMekUsed        = false;
             }
 
             void OnCreatureCreate(Creature* creature) override
@@ -103,7 +110,26 @@ class instance_steam_vault : public InstanceMapScript
                 {
                     case GO_MAIN_CHAMBERS_DOOR:
                         MainChambersDoorGUID = go->GetGUID();
+                        if (_panelHydroUsed && _panelMekUsed)
+                            go->SetGoState(GO_STATE_ACTIVE);
                         break;
+                    case GO_ACCESS_PANEL_HYDRO:
+                    case GO_ACCESS_PANEL_MEK:
+                    {
+                        // panneau (re)créé après la mort de son boss : cliquable s'il n'a pas encore servi
+                        bool const hydro = go->GetEntry() == GO_ACCESS_PANEL_HYDRO;
+                        if (GetBossState(hydro ? DATA_HYDROMANCER_THESPIA : DATA_MEKGINEER_STEAMRIGGER) == DONE)
+                        {
+                            if (hydro ? _panelHydroUsed : _panelMekUsed)
+                            {
+                                go->SetFlag(GAMEOBJECT_FLAGS, GO_FLAG_NOT_SELECTABLE);
+                                go->SetGoState(GO_STATE_ACTIVE);
+                            }
+                            else
+                                go->RemoveFlag(GAMEOBJECT_FLAGS, GO_FLAG_NOT_SELECTABLE);
+                        }
+                        break;
+                    }
                     default:
                         break;
                 }
@@ -131,6 +157,18 @@ class instance_steam_vault : public InstanceMapScript
             {
                 if (type == DATA_DISTILLER)
                     DistillerState = data;
+                else if (type == DATA_ACCESS_PANEL_HYDRO || type == DATA_ACCESS_PANEL_MEK)
+                {
+                    if (type == DATA_ACCESS_PANEL_HYDRO)
+                        _panelHydroUsed = true;
+                    else
+                        _panelMekUsed = true;
+
+                    TC_LOG_DEBUG("scripts", "Instance Steamvault: Access panel used.");
+
+                    if (_panelHydroUsed && _panelMekUsed)
+                        HandleGameObject(MainChambersDoorGUID, true);
+                }
             }
 
             uint32 GetData(uint32 type) const override
@@ -185,6 +223,8 @@ class instance_steam_vault : public InstanceMapScript
 
             ObjectGuid MainChambersDoorGUID;
             uint8 DistillerState;
+            bool _panelHydroUsed;
+            bool _panelMekUsed;
         };
 
         InstanceScript* GetInstanceScript(InstanceMap* map) const override
