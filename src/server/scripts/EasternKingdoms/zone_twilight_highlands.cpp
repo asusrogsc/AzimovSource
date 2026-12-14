@@ -33,15 +33,18 @@ enum Points
     POINT_NONE                      = 0,
     POINT_ID_TORG_DRAKEFLAYER_INTRO = 1,
     POINT_ID_SULLY_KNEECAPPER_INTRO = 1,
+    POINT_ID_EMBERSCAR_INTRO        = 1,
 };
 
 enum TwilightHightlandsArena
 {
     // Quests
-    QUEST_ID_COC_THE_BLOODEYE_BRUISER   = 27863,
-    QUEST_ID_COC_THE_DEADLY_DRAGONMAW   = 27864,
-    QUEST_ID_COC_THE_WAYWARD_WILDHAMMER = 27865,
-    QUEST_ID_COC_CALDERS_CREATION       = 27866,
+    QUEST_ID_COC_THE_BLOODEYE_BRUISER     = 27863,
+    QUEST_ID_COC_THE_DEADLY_DRAGONMAW     = 27864,
+    QUEST_ID_COC_THE_WAYWARD_WILDHAMMER   = 27865,
+    QUEST_ID_COC_CALDERS_CREATION         = 27866,
+    QUEST_ID_COC_THE_EARL_OF_EVISCERATION = 27867,
+    QUEST_ID_COC_THE_TWILIGHT_TERROR      = 27868,
 
     // Events
     EVENT_SAY_REMEMBER = 1,
@@ -57,6 +60,14 @@ enum TwilightHightlandsArena
     EVENT_ANNOUNCE_BATTLE_3,
     EVENT_SUMMON_CADAVER_COLLAGE,
 
+    EVENT_ANNOUNCE_BATTLE_4,
+    EVENT_SUMMON_LORD_GEOFFERY_TULVAN,
+    EVENT_TULVAN_OUTRO,
+
+    EVENT_ANNOUNCE_BATTLE_5,
+    EVENT_SUMMON_EMBERSCAR_THE_DEVOURER,
+
+    EVENT_ENCOUNTER_TIMEOUT,
 
     // Texts
     SAY_REMEMBER                    = 0,
@@ -75,12 +86,22 @@ enum TwilightHightlandsArena
     SAY_INTRO_BATTLE_3              = 9,
     SAY_START_BATTLE_3              = 10,
     SAY_CADAVER_COLLAGE_DEFEATED    = 11,
+    // Lord Geoffery Tulvan
+    SAY_INTRO_BATTLE_4              = 13,
+    SAY_TULVAN_DEFEATED_1           = 14,
+    SAY_TULVAN_DEFEATED_2           = 15,
+    // Emberscar the Devourer
+    SAY_INTRO_BATTLE_5              = 16,
+    SAY_START_BATTLE_5              = 17,
+    SAY_EMBERSCAR_DEFEATED          = 18,
 
     // Creatures
     NPC_HURP_DERP                   = 46944,
     NPC_TORG_DRAKEFLAYER            = 46945,
     NPC_SULLY_KNEECAPPER            = 46946,
     NPC_CADAVER_COLLAGE             = 46947,
+    NPC_LORD_GEOFFERY_TULVAN        = 46948,
+    NPC_EMBERSCAR_THE_DEVOURER      = 46949,
 };
 
 Position const HurpDerpSpawnPosition        = { -4133.8647f, -5192.587f,    -9.481462f, 2.447715520858764648f };
@@ -89,44 +110,75 @@ Position const TorgDrakeflayerSpawnPosition = { -4136.02f,   -5137.94f,     40.5
 Position const TorgDrakeflayerJumpPosition  = { -4168.87f,   -5145.91f,     -7.73344f };
 Position const SullyKneecapperSpawnPosition = { -4235.0522f, -5133.8877f,   -4.938032f, 5.69227f };
 Position const CadaverCollageSpawnPosition  = { -4165.78f,   -5095.76f,     -11.078667f, 3.8550262451171875f };
-Position const CadaverCollageMovePosition   = { -4182.644f,  -5148.0923f,   -7.736145f };
+Position const TulvanSpawnPosition          = { -4235.0522f, -5133.8877f,   -4.938032f, 5.69227f };
+Position const EmberscarSpawnPosition       = { -4136.02f,   -5137.94f,     40.58253f, 3.379617214202880859f };
+Position const EmberscarJumpPosition        = { -4182.394f,  -5148.4478f,   -7.7360706f };
 
 // 46935 - Gurgthock
 struct npc_th_gurgthock : public ScriptedAI
 {
-    npc_th_gurgthock(Creature* creature) : ScriptedAI(creature) { }
+    npc_th_gurgthock(Creature* creature) : ScriptedAI(creature), _activeQuestId(0) { }
+
+    void Reset() override
+    {
+        _events.Reset();
+        ResetEncounter();
+    }
 
     void QuestAccept(Player* player, Quest const* quest) override
     {
         if (!_playerGUID.IsEmpty())
             return;
 
-        _playerGUID = player->GetGUID();
-        me->setActive(true);
-        me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_QUESTGIVER);
-        _events.ScheduleEvent(EVENT_SAY_REMEMBER, 1ms);
+        uint32 announceEvent = 0;
+        Milliseconds announceDelay = 0ms;
 
         switch (quest->GetQuestId())
         {
             case QUEST_ID_COC_THE_BLOODEYE_BRUISER:
-                _events.ScheduleEvent(EVENT_ANNOUNCE_BATTLE_1, 8s + 500ms);
+                announceEvent = EVENT_ANNOUNCE_BATTLE_1;
+                announceDelay = 8s + 500ms;
                 break;
             case QUEST_ID_COC_THE_DEADLY_DRAGONMAW:
-                _events.ScheduleEvent(EVENT_ANNOUNCE_BATTLE_2_ALLIANCE, 8s + 500ms);
+                announceEvent = EVENT_ANNOUNCE_BATTLE_2_ALLIANCE;
+                announceDelay = 8s + 500ms;
                 break;
             case QUEST_ID_COC_THE_WAYWARD_WILDHAMMER:
-                _events.ScheduleEvent(EVENT_ANNOUNCE_BATTLE_2_HORDE, 6s);
+                announceEvent = EVENT_ANNOUNCE_BATTLE_2_HORDE;
+                announceDelay = 6s;
                 break;
             case QUEST_ID_COC_CALDERS_CREATION:
-                _events.ScheduleEvent(EVENT_ANNOUNCE_BATTLE_3, 10s);
+                announceEvent = EVENT_ANNOUNCE_BATTLE_3;
+                announceDelay = 10s;
+                break;
+            case QUEST_ID_COC_THE_EARL_OF_EVISCERATION:
+                announceEvent = EVENT_ANNOUNCE_BATTLE_4;
+                announceDelay = 8s;
+                break;
+            case QUEST_ID_COC_THE_TWILIGHT_TERROR:
+                announceEvent = EVENT_ANNOUNCE_BATTLE_5;
+                announceDelay = 8s;
                 break;
             default:
-                break;
+                return;
         }
+
+        _events.Reset();
+        _playerGUID = player->GetGUID();
+        _activeQuestId = quest->GetQuestId();
+        me->setActive(true);
+        me->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_QUESTGIVER);
+        _events.ScheduleEvent(EVENT_SAY_REMEMBER, 1ms);
+        _events.ScheduleEvent(announceEvent, announceDelay);
+        _events.ScheduleEvent(EVENT_ENCOUNTER_TIMEOUT, 15min);
     }
 
     void SummonedCreatureDies(Creature* summon, Unit* killer) override
     {
+        // Ignore a boss left over from an aborted encounter
+        if (summon->GetGUID() != _bossGUID)
+            return;
+
         // Summon has been defeated. Enable Questgiver and complete quest for killer's group
         summon->DespawnOrUnsummon(3s);
 
@@ -144,18 +196,33 @@ struct npc_th_gurgthock : public ScriptedAI
                 Talk(SAY_SULLY_KNEECAPPER_DEFEATED, killer);
                 CompleteQuest(summon, QUEST_ID_COC_THE_WAYWARD_WILDHAMMER);
                 break;
+            case NPC_CADAVER_COLLAGE:
+                Talk(SAY_CADAVER_COLLAGE_DEFEATED, killer);
+                CompleteQuest(summon, QUEST_ID_COC_CALDERS_CREATION);
+                break;
+            case NPC_LORD_GEOFFERY_TULVAN:
+                Talk(SAY_TULVAN_DEFEATED_1, killer);
+                CompleteQuest(summon, QUEST_ID_COC_THE_EARL_OF_EVISCERATION);
+                _events.ScheduleEvent(EVENT_TULVAN_OUTRO, 5s);
+                break;
+            case NPC_EMBERSCAR_THE_DEVOURER:
+                Talk(SAY_EMBERSCAR_DEFEATED, killer);
+                CompleteQuest(summon, QUEST_ID_COC_THE_TWILIGHT_TERROR);
+                break;
             default:
                 break;
         }
 
-        me->setActive(false);
-        me->SetFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_QUESTGIVER);
-        _playerGUID.Clear();
+        _events.CancelEvent(EVENT_ENCOUNTER_TIMEOUT);
+        ResetEncounter();
     }
 
     void SummonedCreatureDespawn(Creature* summon) override
     {
         // Summon has entered evade mode. Fail quest and reset quest giver
+        if (summon->GetGUID() != _bossGUID)
+            return;
+
         if (summon->IsAlive())
         {
             switch (summon->GetEntry())
@@ -178,13 +245,18 @@ struct npc_th_gurgthock : public ScriptedAI
                     else
                         FailQuest(summon, QUEST_ID_COC_CALDERS_CREATION);
                     break;
+                case NPC_LORD_GEOFFERY_TULVAN:
+                    FailQuest(summon, QUEST_ID_COC_THE_EARL_OF_EVISCERATION);
+                    break;
+                case NPC_EMBERSCAR_THE_DEVOURER:
+                    FailQuest(summon, QUEST_ID_COC_THE_TWILIGHT_TERROR);
+                    break;
                 default:
                     break;
             }
 
-            me->setActive(false);
-            me->SetFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_QUESTGIVER);
-            _playerGUID.Clear();
+            _events.CancelEvent(EVENT_ENCOUNTER_TIMEOUT);
+            ResetEncounter();
         }
     }
 
@@ -209,9 +281,12 @@ struct npc_th_gurgthock : public ScriptedAI
                     Talk(SAY_START_BATTLE_1);
                     if (Creature* hurpDerp = DoSummon(NPC_HURP_DERP, HurpDerpSpawnPosition))
                     {
+                        _bossGUID = hurpDerp->GetGUID();
                         hurpDerp->SetHomePosition(HurpDerpMovePosition);
                         hurpDerp->GetMotionMaster()->MovePoint(POINT_NONE, HurpDerpMovePosition);
                     }
+                    else
+                        AbortEncounter();
                     break;
                 case EVENT_ANNOUNCE_BATTLE_2_ALLIANCE:
                     if (Unit const* player = ObjectAccessor::GetUnit(*me, _playerGUID))
@@ -221,9 +296,12 @@ struct npc_th_gurgthock : public ScriptedAI
                 case EVENT_SUMMON_TORG_DRAKEFLAYER:
                     if (Creature* torg = DoSummon(NPC_TORG_DRAKEFLAYER, TorgDrakeflayerSpawnPosition))
                     {
+                        _bossGUID = torg->GetGUID();
                         torg->SetHomePosition(TorgDrakeflayerJumpPosition);
                         torg->GetMotionMaster()->MoveJump(TorgDrakeflayerJumpPosition, 11.5f, 16.f, POINT_ID_TORG_DRAKEFLAYER_INTRO);
                     }
+                    else
+                        AbortEncounter();
                     break;
                 case EVENT_ANNOUNCE_BATTLE_2_HORDE:
                     if (Unit const* player = ObjectAccessor::GetUnit(*me, _playerGUID))
@@ -232,7 +310,10 @@ struct npc_th_gurgthock : public ScriptedAI
                     break;
                 case EVENT_SUMMON_SULLY_KNEECAPPER:
                     Talk(SAY_START_BATTLE_2_HORDE);
-                    DoSummon(NPC_SULLY_KNEECAPPER, SullyKneecapperSpawnPosition);
+                    if (Creature* sully = DoSummon(NPC_SULLY_KNEECAPPER, SullyKneecapperSpawnPosition))
+                        _bossGUID = sully->GetGUID();
+                    else
+                        AbortEncounter();
                     break;
                 case EVENT_ANNOUNCE_BATTLE_3:
                     if (Unit const* player = ObjectAccessor::GetUnit(*me, _playerGUID))
@@ -241,7 +322,46 @@ struct npc_th_gurgthock : public ScriptedAI
                     break;
                 case EVENT_SUMMON_CADAVER_COLLAGE:
                     Talk(SAY_START_BATTLE_3);
-                    DoSummon(NPC_CADAVER_COLLAGE, CadaverCollageSpawnPosition);
+                    if (Creature* collage = DoSummon(NPC_CADAVER_COLLAGE, CadaverCollageSpawnPosition))
+                        _bossGUID = collage->GetGUID();
+                    else
+                        AbortEncounter();
+                    break;
+                case EVENT_ANNOUNCE_BATTLE_4:
+                    if (Unit const* player = ObjectAccessor::GetUnit(*me, _playerGUID))
+                        Talk(SAY_INTRO_BATTLE_4, player);
+                    _events.ScheduleEvent(EVENT_SUMMON_LORD_GEOFFERY_TULVAN, 8s);
+                    break;
+                case EVENT_SUMMON_LORD_GEOFFERY_TULVAN:
+                    if (Creature* tulvan = DoSummon(NPC_LORD_GEOFFERY_TULVAN, TulvanSpawnPosition))
+                    {
+                        _bossGUID = tulvan->GetGUID();
+                        tulvan->SetHomePosition(HurpDerpMovePosition);
+                    }
+                    else
+                        AbortEncounter();
+                    break;
+                case EVENT_TULVAN_OUTRO:
+                    Talk(SAY_TULVAN_DEFEATED_2);
+                    break;
+                case EVENT_ANNOUNCE_BATTLE_5:
+                    if (Unit const* player = ObjectAccessor::GetUnit(*me, _playerGUID))
+                        Talk(SAY_INTRO_BATTLE_5, player);
+                    _events.ScheduleEvent(EVENT_SUMMON_EMBERSCAR_THE_DEVOURER, 8s);
+                    break;
+                case EVENT_SUMMON_EMBERSCAR_THE_DEVOURER:
+                    Talk(SAY_START_BATTLE_5);
+                    if (Creature* emberscar = DoSummon(NPC_EMBERSCAR_THE_DEVOURER, EmberscarSpawnPosition))
+                    {
+                        _bossGUID = emberscar->GetGUID();
+                        emberscar->SetHomePosition(EmberscarJumpPosition);
+                        emberscar->GetMotionMaster()->MoveJump(EmberscarJumpPosition, 11.5f, 16.f, POINT_ID_EMBERSCAR_INTRO);
+                    }
+                    else
+                        AbortEncounter();
+                    break;
+                case EVENT_ENCOUNTER_TIMEOUT:
+                    AbortEncounter();
                     break;
                 default:
                     break;
@@ -252,31 +372,52 @@ struct npc_th_gurgthock : public ScriptedAI
 private:
     EventMap _events;
     ObjectGuid _playerGUID;
+    uint32 _activeQuestId;
+    ObjectGuid _bossGUID;
+
+    void ResetEncounter()
+    {
+        me->setActive(false);
+        me->SetFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_QUESTGIVER);
+        _playerGUID.Clear();
+        _bossGUID.Clear();
+        _activeQuestId = 0;
+    }
+
+    void AbortEncounter()
+    {
+        if (_activeQuestId)
+            FailQuest(me, _activeQuestId);
+
+        // Remove the boss still standing in the arena (timeout): its despawn is ignored once _bossGUID is cleared
+        ObjectGuid bossGUID = _bossGUID;
+        _events.Reset();
+        ResetEncounter();
+        if (Creature* boss = ObjectAccessor::GetCreature(*me, bossGUID))
+            boss->DespawnOrUnsummon();
+    }
 
     void CompleteQuest(Creature const* defeatedBoss, uint32 questId)
     {
-        Unit* unit = ObjectAccessor::GetUnit(*me, _playerGUID);
-        if (!unit || !unit->IsPlayer())
+        Player* player = ObjectAccessor::GetPlayer(*me, _playerGUID);
+        if (!player)
             return;
 
-        Player* player = unit->ToPlayer();
         player->GroupEventHappens(questId, defeatedBoss);
     }
 
     void FailQuest(Creature* const boss, uint32 questId)
     {
-        Unit* unit = ObjectAccessor::GetUnit(*me, _playerGUID);
-        if (!unit || !unit->IsPlayer())
+        Player* player = ObjectAccessor::GetPlayer(*me, _playerGUID);
+        if (!player)
             return;
-
-        Player* player = unit->ToPlayer();
 
         if (Group* group = player->GetGroup())
         {
             for (GroupReference* itr = group->GetFirstMember(); itr != nullptr; itr = itr->next())
             {
                 Player* member = itr->GetSource();
-                if (member && member->IsAtGroupRewardDistance(boss) && !player->GetCorpse())
+                if (member && member->IsAtGroupRewardDistance(boss) && !member->GetCorpse())
                     member->FailQuest(questId);
             }
         }

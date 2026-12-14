@@ -1438,6 +1438,7 @@ struct npc_chesspiece : public ScriptedAI
     {
         _instance = creature->GetInstanceScript();
         _originalFaction = creature->GetFaction();
+        creature->setRegeneratingHealth(false);
         InitializePlayerActionSpells();
 
         _currentOrientation = GetDefaultOrientationForTeam();
@@ -1463,6 +1464,10 @@ struct npc_chesspiece : public ScriptedAI
 
     void Reset() override
     {
+        // Pieces never engage (passive, spell-based fights): without this the core
+        // gives back 1/3 of their max health every 2 s as out-of-combat regeneration
+        me->setRegeneratingHealth(false);
+
         me->ApplySpellImmune(0, IMMUNITY_ID, SPELL_GAME_IN_SESSION, true);
 
         me->SetSheath(SHEATH_STATE_MELEE);
