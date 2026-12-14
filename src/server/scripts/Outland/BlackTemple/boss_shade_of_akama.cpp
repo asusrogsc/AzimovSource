@@ -197,6 +197,10 @@ Position const BrokenWP[18] =
 };
 
 static float const MIDDLE_OF_ROOM    = 400.0f;
+
+// Azimov : each channeler / sorcerer adds a slow stack on the shade; with many stacks it took 25 min
+// to reach Akama. Keep at most this many stacks so the shade keeps walking at a decent pace.
+static uint8 const AZIMOV_SHADE_MAX_SLOW_STACKS = 1;
 static float const FACE_THE_DOOR     = 0.08726646f;
 static float const FACE_THE_PLATFORM = 3.118662f;
 
@@ -309,6 +313,11 @@ struct boss_shade_of_akama : public BossAI
 
         if (!UpdateVictim())
             return;
+
+        if (_isInPhaseOne)
+            if (Aura* slow = me->GetAura(SPELL_SHADE_SOUL_CHANNEL_2))
+                if (slow->GetStackAmount() > AZIMOV_SHADE_MAX_SLOW_STACKS)
+                    slow->SetStackAmount(AZIMOV_SHADE_MAX_SLOW_STACKS);
 
         if (_isInPhaseOne && me->IsWithinMeleeRange(me->GetVictim()))
             if (Creature* akama = instance->GetCreature(DATA_AKAMA_SHADE))
