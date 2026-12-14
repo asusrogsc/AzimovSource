@@ -27,6 +27,7 @@
 #include "ScriptedGossip.h"
 #include "SpellScript.h"
 #include "zulaman.h"
+#include "zulaman_rc1_support.h"
 
 namespace ZulAman
 {
@@ -465,4 +466,9 @@ void AddSC_zulaman()
     using namespace ZulAman;
     RegisterZulAamanCreatureAI(npc_zulaman_voljin);
     RegisterZulAamanCreatureAI(npc_zulaman_amanishi_guardian);
+    using namespace ZulAman::RC1;
+    RegisterZulAamanCreatureAI(npc_zulaman_rc1_prisoner);
+    RegisterZulAamanCreatureAI(npc_zulaman_rc1_caster);
+    RegisterZulAamanCreatureAI(npc_zulaman_rc1_ward);
+    RegisterGameObjectAI(go_zulaman_rc1_reward);
 }
