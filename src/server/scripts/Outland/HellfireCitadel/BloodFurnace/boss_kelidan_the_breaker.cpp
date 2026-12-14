@@ -128,7 +128,7 @@ class boss_kelidan_the_breaker : public CreatureScript
                 for (uint8 i = 0; i<5; ++i)
                 {
                     Creature* channeler = ObjectAccessor::GetCreature(*me, Channelers[i]);
-                    if (who && channeler && !channeler->IsInCombat())
+                    if (who && channeler && !channeler->IsInCombat() && channeler->AI())
                         channeler->AI()->AttackStart(who);
                 }
             }
@@ -304,8 +304,10 @@ class npc_shadowmoon_channeler : public CreatureScript
 
             void JustEngagedWith(Unit* who) override
             {
+                // Azimov : Kélidan peut avoir une autre IA (SmartAI importée) → pas d'ASSERT qui fait planter le serveur
                 if (Creature* Kelidan = me->FindNearestCreature(ENTRY_KELIDAN, 100))
-                    ENSURE_AI(boss_kelidan_the_breaker::boss_kelidan_the_breakerAI, Kelidan->AI())->ChannelerEngaged(who);
+                    if (auto* ai = dynamic_cast<boss_kelidan_the_breaker::boss_kelidan_the_breakerAI*>(Kelidan->AI()))
+                        ai->ChannelerEngaged(who);
                 if (me->IsNonMeleeSpellCast(false))
                     me->InterruptNonMeleeSpells(true);
                 DoStartMovement(who);
@@ -317,7 +319,8 @@ class npc_shadowmoon_channeler : public CreatureScript
                     return;
 
                 if (Creature* Kelidan = me->FindNearestCreature(ENTRY_KELIDAN, 100))
-                    ENSURE_AI(boss_kelidan_the_breaker::boss_kelidan_the_breakerAI, Kelidan->AI())->ChannelerDied(killer);
+                    if (auto* ai = dynamic_cast<boss_kelidan_the_breaker::boss_kelidan_the_breakerAI*>(Kelidan->AI()))
+                        ai->ChannelerDied(killer);
             }
 
             void UpdateAI(uint32 diff) override
@@ -330,9 +333,12 @@ class npc_shadowmoon_channeler : public CreatureScript
                         {
                             if (Creature* Kelidan = me->FindNearestCreature(ENTRY_KELIDAN, 100))
                             {
-                                ObjectGuid channeler = ENSURE_AI(boss_kelidan_the_breaker::boss_kelidan_the_breakerAI, Kelidan->AI())->GetChanneled(me);
-                                if (Unit* channeled = ObjectAccessor::GetUnit(*me, channeler))
-                                    DoCast(channeled, SPELL_CHANNELING);
+                                if (auto* ai = dynamic_cast<boss_kelidan_the_breaker::boss_kelidan_the_breakerAI*>(Kelidan->AI()))
+                                {
+                                    ObjectGuid channeler = ai->GetChanneled(me);
+                                    if (Unit* channeled = ObjectAccessor::GetUnit(*me, channeler))
+                                        DoCast(channeled, SPELL_CHANNELING);
+                                }
                             }
                         }
                         check_Timer = 5000;

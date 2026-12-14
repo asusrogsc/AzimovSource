@@ -277,7 +277,8 @@ class instance_blood_furnace : public InstanceMapScript
                     case DATA_DOOR_4:
                         HandleGameObject(PrisonDoor4GUID, true);
                         if (Creature* broggok = instance->GetCreature(BroggokGUID))
-                            broggok->AI()->DoAction(ACTION_ACTIVATE_BROGGOK);
+                            if (broggok->AI())
+                                broggok->AI()->DoAction(ACTION_ACTIVATE_BROGGOK);
                         break;
                 }
             }
@@ -289,7 +290,8 @@ class instance_blood_furnace : public InstanceMapScript
                     {
                         prisoner->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE);
                         prisoner->SetImmuneToAll(false);
-                        prisoner->AI()->DoZoneInCombat();
+                        if (prisoner->IsAlive() && prisoner->AI())
+                            prisoner->AI()->DoZoneInCombat();
                     }
             }
 
