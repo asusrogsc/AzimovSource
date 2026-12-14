@@ -256,6 +256,13 @@ struct boss_shade_of_akama : public BossAI
     void MovementInform(uint32 motionType, uint32 /*pointId*/) override
     {
         if (_isInPhaseOne && motionType == CHASE_MOTION_TYPE)
+            StartPhaseTwo();
+    }
+
+    // Azimov : the chase MovementInform is not reliable (shade reached Akama, adds kept spawning
+    // and the shade stayed unattackable). Also switch phase as soon as Akama is in melee range.
+    void StartPhaseTwo()
+    {
         {
             _isInPhaseOne = false;
             me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
@@ -302,6 +309,11 @@ struct boss_shade_of_akama : public BossAI
 
         if (!UpdateVictim())
             return;
+
+        if (_isInPhaseOne && me->IsWithinMeleeRange(me->GetVictim()))
+            if (Creature* akama = instance->GetCreature(DATA_AKAMA_SHADE))
+                if (me->GetVictim() == akama)
+                    StartPhaseTwo();
 
         while (uint32 eventId = events.ExecuteEvent())
         {
