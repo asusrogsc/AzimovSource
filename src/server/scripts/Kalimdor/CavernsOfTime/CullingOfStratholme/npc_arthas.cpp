@@ -921,6 +921,14 @@ public:
                 return;
             }
 
+            // Combat ended without an evade (the last enemy died and dropped the combat reference):
+            // Arthas stays paused (_progressRP false) forever. Evade so JustReachedHome resumes the RP.
+            if (!_progressRP && !me->IsInEvadeMode())
+            {
+                EnterEvadeMode(EVADE_REASON_NO_HOSTILES);
+                return;
+            }
+
             // EventMap is only used for RP handling. RP events are paused while in combat or leashing back to resume pos
             if (!_progressRP)
                 return;
