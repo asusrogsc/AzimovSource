@@ -196,8 +196,14 @@ class instance_blood_furnace : public InstanceMapScript
 
             void ResetPrisoner(Creature* prisoner)
             {
+                // Azimov : jamais de Respawn pendant OnCreatureCreate (la créature n'est pas encore sur la carte :
+                // plantage en approchant des cellules quand un prisonnier mort est rechargé)
                 if (!prisoner->IsAlive())
+                {
+                    if (!prisoner->IsInWorld())
+                        return;
                     prisoner->Respawn(true);
+                }
                 prisoner->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE);
                 prisoner->SetImmuneToAll(true);
             }
