@@ -53,6 +53,8 @@
 #include "LootPackets.h"
 #include "MiscPackets.h"
 #include "MotionMaster.h"
+#include <mutex>
+#include <unordered_map>
 #include "MovementGenerator.h"
 #include "MovementPackets.h"
 #include "MovementPacketBuilder.h"
@@ -1017,6 +1019,59 @@ void Unit::CastStop(uint32 except_spellid)
             InterruptSpell(CurrentSpellTypes(i), false);
 }
 
+// ---------------------------------------------------------------------------
+// Azimov : Ceinture du tourbillon (passifs 1002688 = légendaire, 1002689 = qualité 8).
+// Les sorts / techniques de zone du porteur font +20 % / +25 % de dégâts et attirent vers lui les
+// monstres touchés (une fois toutes les 6 s par monstre ; ni joueurs, ni boss, ni véhicules).
+// ---------------------------------------------------------------------------
+namespace
+{
+    constexpr uint32 AZ_TOURBILLON_LEGENDAIRE = 1002688;
+    constexpr uint32 AZ_TOURBILLON_QUALITE8   = 1002689;
+    constexpr uint32 AZ_TOURBILLON_DELAI_MS   = 6000;
+
+    std::mutex sAzTourbillonLock;
+    std::unordered_map<uint64, uint32> sAzTourbillonAttire;   // monstre -> dernier moment attiré (ms)
+
+    void AzimovTourbillon(Unit* attacker, Unit* target, SpellInfo const* spellInfo, int32& damage)
+    {
+        if (!attacker || !target || attacker == target || !spellInfo || damage <= 0)
+            return;
+
+        Player* player = attacker->ToPlayer();
+        if (!player || !spellInfo->IsAffectingArea())
+            return;
+
+        float pct = player->HasAura(AZ_TOURBILLON_QUALITE8) ? 25.0f : (player->HasAura(AZ_TOURBILLON_LEGENDAIRE) ? 20.0f : 0.0f);
+        if (pct <= 0.0f)
+            return;
+
+        AddPct(damage, pct);
+
+        Creature* creature = target->ToCreature();
+        if (!creature || !creature->IsAlive() || creature->isWorldBoss() || creature->IsDungeonBoss()
+            || creature->GetVehicle() || creature->GetVehicleKit() || creature->GetCharmerOrOwnerPlayerOrPlayerItself()
+            || creature->GetMap() != player->GetMap() || creature->GetExactDist2d(player->GetPositionX(), player->GetPositionY()) < 4.0f)
+            return;
+
+        uint32 const now = GameTime::GetGameTimeMS();
+        {
+            std::lock_guard<std::mutex> guard(sAzTourbillonLock);
+            if (sAzTourbillonAttire.size() > 2000)
+                for (auto it = sAzTourbillonAttire.begin(); it != sAzTourbillonAttire.end();)
+                    it = (now - it->second >= AZ_TOURBILLON_DELAI_MS) ? sAzTourbillonAttire.erase(it) : std::next(it);
+
+            auto itr = sAzTourbillonAttire.find(creature->GetGUID().GetRawValue());
+            if (itr != sAzTourbillonAttire.end() && now - itr->second < AZ_TOURBILLON_DELAI_MS)
+                return;
+            sAzTourbillonAttire[creature->GetGUID().GetRawValue()] = now;
+        }
+
+        Position pos = player->GetNearPosition(2.0f, player->GetRelativeAngle(creature));
+        creature->GetMotionMaster()->MoveJump(pos, 25.0f, 4.0f);
+    }
+}
+
 void Unit::CalculateSpellDamageTaken(SpellNonMeleeDamage* damageInfo, int32 damage, SpellInfo const* spellInfo, WeaponAttackType attackType, bool crit, bool blocked /*= false*/)
 {
     if (damage < 0)
@@ -1107,6 +1162,9 @@ void Unit::CalculateSpellDamageTaken(SpellNonMeleeDamage* damageInfo, int32 dama
                 break;
         }
     }
+
+    // Azimov : Ceinture du tourbillon (bonus de zone + attraction)
+    AzimovTourbillon(damageInfo->attacker, damageInfo->target, spellInfo, damage);
 
     // Script Hook For CalculateSpellDamageTaken -- Allow scripts to change the Damage post class mitigation calculations
     sScriptMgr->ModifySpellDamageTaken(damageInfo->target, damageInfo->attacker, damage);

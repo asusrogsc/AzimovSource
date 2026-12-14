@@ -43,6 +43,8 @@
 #include <boost/accumulators/accumulators.hpp>
 #include <boost/accumulators/statistics.hpp>
 #include <boost/circular_buffer.hpp>
+#include <mutex>
+#include <unordered_map>
 
 void WorldSession::HandleMoveWorldportAckOpcode(WorldPacket & /*recvData*/)
 {
@@ -281,6 +283,89 @@ void WorldSession::HandleMoveTeleportAck(WorldPackets::Movement::MoveTeleportAck
     GetPlayer()->ProcessDelayedOperations();
 }
 
+// Azimov : Double saut du chasseur de démons à la barre d'espace.
+// En l'air, le client 4.3.4 n'envoie rien quand on appuie sur Espace. Astuce : au saut, le serveur donne
+// au joueur la capacité de voler (comme une monture volante qui tombe : on continue de chuter). Un nouvel
+// appui sur Espace fait alors « monter » le client, qui envoie MSG_MOVE_START_ASCEND : on retire aussitôt
+// le vol et on lance le sort Double saut (1002503). À l'atterrissage (ou après 4 s), le vol est retiré.
+namespace AzimovDoubleJump
+{
+    constexpr uint32 SPELL_DOUBLE_JUMP      = 1002503;
+    constexpr uint32 SPELL_DOUBLE_JUMP_USED = 1002504;
+    constexpr uint32 ARM_DURATION_MS        = 4000;
+
+    std::mutex s_lock;
+    std::unordered_map<ObjectGuid, uint32> s_armed;   // joueur -> heure (ms) de l'armement
+
+    bool CanArm(Player* player)
+    {
+        return player->getClass() == CLASS_DEMON_HUNTER && player->IsAlive() && player->HasSpell(SPELL_DOUBLE_JUMP)
+            && !player->HasAura(SPELL_DOUBLE_JUMP_USED) && !player->IsMounted() && !player->GetVehicle()
+            && !player->IsInFlight() && !player->IsInWater() && !player->HasUnitMovementFlag(MOVEMENTFLAG_CAN_FLY)
+            && !player->HasAuraType(SPELL_AURA_FLY) && !player->HasAuraType(SPELL_AURA_MOD_INCREASE_MOUNTED_FLIGHT_SPEED)
+            && !player->HasAuraType(SPELL_AURA_CONTROL_VEHICLE);
+    }
+
+    void Disarm(Player* player)
+    {
+        bool was = false;
+        {
+            std::lock_guard<std::mutex> guard(s_lock);
+            was = s_armed.erase(player->GetGUID()) > 0;
+        }
+        if (was && !player->HasAuraType(SPELL_AURA_FLY) && !player->HasAuraType(SPELL_AURA_MOD_INCREASE_MOUNTED_FLIGHT_SPEED))
+            player->SetCanFly(false);
+    }
+
+    void Handle(Player* player, uint16 opcode, MovementInfo const& movementInfo)
+    {
+        if (player->getClass() != CLASS_DEMON_HUNTER)
+            return;
+
+        uint32 now = GameTime::GetGameTimeMS();
+        uint32 armedAt = 0;
+        {
+            std::lock_guard<std::mutex> guard(s_lock);
+            auto itr = s_armed.find(player->GetGUID());
+            if (itr != s_armed.end())
+                armedAt = itr->second;
+        }
+
+        if (opcode == MSG_MOVE_JUMP)
+        {
+            if (armedAt)
+                Disarm(player);
+            if (CanArm(player))
+            {
+                {
+                    std::lock_guard<std::mutex> guard(s_lock);
+                    s_armed[player->GetGUID()] = now ? now : 1;
+                }
+                player->SetCanFly(true);
+            }
+            return;
+        }
+
+        if (!armedAt)
+            return;
+
+        // second appui sur Espace : le client se met à voler (CMSG_MOVE_SET_CAN_FLY avec le drapeau de vol) et/ou monte
+        if (opcode == MSG_MOVE_START_ASCEND || (opcode == CMSG_MOVE_SET_CAN_FLY && (movementInfo.flags & MOVEMENTFLAG_FLYING)))
+        {
+            bool valide = (now - armedAt) <= ARM_DURATION_MS && player->IsAlive() && !player->HasAura(SPELL_DOUBLE_JUMP_USED);
+            Disarm(player);
+            if (valide)
+                player->CastSpell(player, SPELL_DOUBLE_JUMP, true);
+            return;
+        }
+
+        // atterrissage, nage, fin du délai ou plus en chute : on retire le vol
+        if (opcode == MSG_MOVE_FALL_LAND || opcode == MSG_MOVE_START_SWIM || (now - armedAt) > ARM_DURATION_MS
+            || !(movementInfo.flags & (MOVEMENTFLAG_FALLING | MOVEMENTFLAG_FALLING_FAR)))
+            Disarm(player);
+    }
+}
+
 void WorldSession::HandleMovementOpcodes(WorldPacket& recvPacket)
 {
     /* extract packet */
@@ -453,6 +538,8 @@ void WorldSession::HandleMovementOpcode(uint16 opcode, MovementInfo& movementInf
             plrMover->RemoveAurasWithInterruptFlags(SpellAuraInterruptFlags2::Jump);
             Unit::ProcSkillsAndAuras(plrMover, nullptr, PROC_FLAG_JUMP, PROC_FLAG_NONE, PROC_SPELL_TYPE_MASK_ALL, PROC_SPELL_PHASE_NONE, PROC_HIT_NONE, nullptr, nullptr, nullptr);
         }
+
+        AzimovDoubleJump::Handle(plrMover, opcode, movementInfo);
 
         // Whenever a player stops a movement action, several position based checks and updates are being performed
         switch (opcode)
