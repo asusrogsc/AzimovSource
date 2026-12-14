@@ -744,6 +744,73 @@ bool Unit::HasBreakableByDamageCrowdControlAura(Unit* excludeCasterChannel) cons
             || HasBreakableByDamageAuraType(SPELL_AURA_TRANSFORM, excludeAura));
 }
 
+// ---------------------------------------------------------------------------
+// Azimov : Épaulières du givre éternel (passifs 1002690 = légendaire, 1002691 = qualité 8)
+// En infligeant des dégâts, le porteur pose « Givre éternel » (1002692 : zone de 10 m, -50 % de vitesse, 10 s)
+// sur la position de sa cible ; délai = montant de l'effet 0 du passif (30 s / 25 s), par joueur.
+// Azimov : Brassards du chasseur de givre (passifs 1002693 = légendaire, 1002694 = qualité 8)
+// +X % (effet 0 : 20 / 25) aux dégâts infligés par le porteur aux cibles ralenties (auras 33 ou 252).
+// ---------------------------------------------------------------------------
+namespace
+{
+    constexpr uint32 AZ_GIVRE_LEGENDAIRE = 1002690;
+    constexpr uint32 AZ_GIVRE_QUALITE8   = 1002691;
+    constexpr uint32 AZ_GIVRE_ZONE       = 1002692;
+    constexpr uint32 AZ_PROIE_LEGENDAIRE = 1002693;
+    constexpr uint32 AZ_PROIE_QUALITE8   = 1002694;
+
+    std::mutex sAzGivreLock;
+    std::unordered_map<uint64, uint32> sAzGivreDernier;   // joueur -> dernière zone posée (ms)
+
+    void AzimovGivre(Unit* attacker, Unit* victim, uint32 damage)
+    {
+        if (!attacker || !victim || attacker == victim || !damage || !victim->IsAlive())
+            return;
+
+        Player* player = attacker->ToPlayer();
+        if (!player)
+            return;
+
+        AuraEffect const* passif = player->GetAuraEffect(AZ_GIVRE_QUALITE8, EFFECT_0);
+        if (!passif)
+            passif = player->GetAuraEffect(AZ_GIVRE_LEGENDAIRE, EFFECT_0);
+        if (!passif)
+            return;
+
+        if (victim->GetMap() != player->GetMap() || !player->IsValidAttackTarget(victim))
+            return;
+
+        uint32 const delai = uint32(std::max<int32>(1, passif->GetAmount())) * IN_MILLISECONDS;
+        uint32 const now = GameTime::GetGameTimeMS();
+        {
+            std::lock_guard<std::mutex> guard(sAzGivreLock);
+            auto itr = sAzGivreDernier.find(player->GetGUID().GetRawValue());
+            if (itr != sAzGivreDernier.end() && now - itr->second < delai)
+                return;
+            sAzGivreDernier[player->GetGUID().GetRawValue()] = now;
+        }
+
+        player->CastSpell(victim->GetPosition(), AZ_GIVRE_ZONE, true);
+    }
+
+    float AzimovProieBonus(Unit const* attacker, Unit const* victim)
+    {
+        if (!attacker || !victim || attacker == victim || attacker->GetTypeId() != TYPEID_PLAYER)
+            return 0.0f;
+
+        AuraEffect const* passif = attacker->GetAuraEffect(AZ_PROIE_QUALITE8, EFFECT_0);
+        if (!passif)
+            passif = attacker->GetAuraEffect(AZ_PROIE_LEGENDAIRE, EFFECT_0);
+        if (!passif)
+            return 0.0f;
+
+        if (!victim->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED) && !victim->HasAuraType(SPELL_AURA_MOD_SPEED_SLOW_ALL))
+            return 0.0f;
+
+        return float(passif->GetAmount());
+    }
+}
+
 /*static*/ void Unit::DealDamageMods(Unit const* victim, uint32& damage, uint32* absorb)
 {
     if (!victim || !victim->IsAlive() || victim->HasUnitState(UNIT_STATE_IN_FLIGHT) || (victim->GetTypeId() == TYPEID_UNIT && victim->ToCreature()->IsEvadingAttacks()))
@@ -779,6 +846,9 @@ bool Unit::HasBreakableByDamageCrowdControlAura(Unit* excludeCasterChannel) cons
 
     // Hook for OnDamage Event
     sScriptMgr->OnDamage(attacker, victim, damage);
+
+    // Azimov : Épaulières du givre éternel
+    AzimovGivre(attacker, victim, damage);
 
     if (victim->GetTypeId() == TYPEID_PLAYER)
     {
@@ -6625,6 +6695,10 @@ float Unit::SpellDamagePctDone(Unit* victim, SpellInfo const* spellProto, Damage
         if (AuraEffect const* agonie = GetAuraEffect(1002612, EFFECT_0))
             AddPct(DoneTotalMod, agonie->GetAmount());
 
+    // Azimov : Brassards du chasseur de givre (+X % contre les cibles ralenties)
+    if (float proie = AzimovProieBonus(this, victim))
+        AddPct(DoneTotalMod, proie);
+
     return DoneTotalMod;
 }
 
@@ -7707,6 +7781,10 @@ int32 Unit::MeleeDamageBonusDone(Unit* victim, int32 damage, WeaponAttackType at
         spell->CallScriptCalcDamageHandlers(victim, damage, DoneFlatBenefit, DoneTotalMod);
     else if (aurEff)
         aurEff->GetBase()->CallScriptCalcDamageAndHealingHandlers(aurEff, aurEff->GetBase()->GetApplicationOfTarget(victim->GetGUID()), victim, damage, DoneFlatBenefit, DoneTotalMod);
+
+    // Azimov : Brassards du chasseur de givre (+X % contre les cibles ralenties)
+    if (float proie = AzimovProieBonus(this, victim))
+        AddPct(DoneTotalMod, proie);
 
     float damageF = float(damage + DoneFlatBenefit) * DoneTotalMod;
 
