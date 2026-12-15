@@ -126,7 +126,8 @@ namespace
         { 71259, 101184 },
         { 72159, 102362 },
         { 72161, 102365 },
-        { 75042, 105229 }
+        { 75042, 105229 },
+        { 1002900, 1000900 } // Azimov : Lasso du dompteur (Compagnons)
     };
 
     std::unordered_map<uint32, std::set<uint32>> AccountToys; // compte -> objets

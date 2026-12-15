@@ -16,6 +16,7 @@
  */
 
 #include "Creature.h"
+#include "MoveSplineInit.h"
 #include "AzimovLootBeam.h"
 #include "BattlegroundMgr.h"
 #include "CellImpl.h"
@@ -1992,6 +1993,20 @@ void Creature::setDeathState(DeathState s)
 
         if (needsFalling)
             GetMotionMaster()->MoveFall();
+        else if (!IsUnderWater() && !HasUnitState(UNIT_STATE_ROOT) && GetMap()->IsDungeon())
+        {
+            // Azimov : corps passé sous le sol (créature qui marche un peu sous le vrai sol, ex. Œil de la Légion
+            // au Puits d'éternité). Si un sol se trouve juste au-dessus (< 3 m), le corps remonte dessus
+            // pour rester visible et pillable. Sans effet sur un corps déjà posé au sol.
+            float const floorZ = GetMapHeight(GetPositionX(), GetPositionY(), GetPositionZ() + 3.0f, true, 3.5f);
+            if (floorZ > INVALID_HEIGHT && floorZ > GetPositionZ() + 0.2f && floorZ < GetPositionZ() + 3.0f)
+            {
+                Movement::MoveSplineInit init(this);
+                init.MoveTo(GetPositionX(), GetPositionY(), floorZ, false);
+                init.SetVelocity(10.0f);
+                GetMotionMaster()->LaunchMoveSpline(std::move(init), 0, MOTION_SLOT_CONTROLLED, EFFECT_MOTION_TYPE);
+            }
+        }
 
         Unit::setDeathState(CORPSE);
     }

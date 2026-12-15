@@ -956,6 +956,108 @@ namespace
         int32 const degats = std::max<int32>(1, int32(player->GetTotalAttackPowerValue(type) * ratio->GetAmount() / 100.0f));
         player->CastSpell(player, AZ_ONDE_CONE, CastSpellExtraArgs(true).AddSpellBP0(degats));
     }
+
+    // -----------------------------------------------------------------------
+    // Azimov : Sceau du maître piégeur, « Instinct du piégeur » (passifs 1002712 = légendaire, 1002713 = qualité 8)
+    // Chaque coup (pas les dégâts périodiques) : X % (effet 0) de gagner une charge de Traque patiente (1002714, +Y Agi par charge, effet 1),
+    // au plus une fois par seconde. À 10 charges : charges retirées, Frénésie du piégeur (1002715, +50 × Y Agi, 15 s). Pas de charge pendant la Frénésie.
+    // Y est mis à l'échelle par la Maîtrise du bijou porté (tranches de niveau ; référence = version 85 de même qualité).
+    // -----------------------------------------------------------------------
+    constexpr uint32 AZ_INSTINCT_LEGENDAIRE = 1002712;
+    constexpr uint32 AZ_INSTINCT_QUALITE8   = 1002713;
+    constexpr uint32 AZ_INSTINCT_CHARGE     = 1002714;
+    constexpr uint32 AZ_INSTINCT_FRENESIE   = 1002715;
+    constexpr uint8  AZ_INSTINCT_MAX        = 10;
+    constexpr int32  AZ_INSTINCT_FACTEUR    = 50;
+
+    float AzimovInstinctEchelle(Player* player, uint32 passif)
+    {
+        for (uint8 slot : { EQUIPMENT_SLOT_TRINKET1, EQUIPMENT_SLOT_TRINKET2 })
+        {
+            Item* item = player->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+            if (!item)
+                continue;
+            ItemTemplate const* proto = item->GetTemplate();
+            bool porte = false;
+            for (uint8 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
+                if (proto->Effects[i].SpellID == int32(passif))
+                    porte = true;
+            if (!porte)
+                continue;
+            float const reference = passif == AZ_INSTINCT_QUALITE8 ? 660.0f : 580.0f;
+            for (uint8 i = 0; i < MAX_ITEM_PROTO_STATS; ++i)
+                if (proto->GetItemStatType(i) == ITEM_MOD_MASTERY_RATING)
+                    return std::max(0.01f, proto->GetItemStatValue(i) / reference);
+        }
+        return 1.0f;   // pouvoir donné par le cube : valeurs de la version 85
+    }
+
+    void AzimovInstinctPiegeur(Unit* attacker, Unit* victim, DamageEffectType damagetype)
+    {
+        if (damagetype == DOT || damagetype == NODAMAGE || damagetype == SELF_DAMAGE)
+            return;
+        if (!attacker || !victim || attacker == victim)
+            return;
+
+        Player* player = attacker->ToPlayer();
+        if (!player)
+            return;
+
+        uint32 const passif = player->HasAura(AZ_INSTINCT_QUALITE8) ? AZ_INSTINCT_QUALITE8 : AZ_INSTINCT_LEGENDAIRE;
+        AuraEffect const* chance = player->GetAuraEffect(passif, EFFECT_0);
+        AuraEffect const* valeur = player->GetAuraEffect(passif, EFFECT_1);
+        if (!chance || !valeur)
+            return;
+        if (player->HasAura(AZ_INSTINCT_FRENESIE) || player->GetSpellHistory()->HasCooldown(AZ_INSTINCT_CHARGE))
+            return;
+        if (!roll_chance_i(chance->GetAmount()))
+            return;
+        player->GetSpellHistory()->AddCooldown(AZ_INSTINCT_CHARGE, 0, std::chrono::seconds(1));
+
+        int32 const parCharge = std::max<int32>(1, int32(valeur->GetAmount() * AzimovInstinctEchelle(player, passif)));
+        if (Aura* charges = player->GetAura(AZ_INSTINCT_CHARGE))
+        {
+            if (charges->GetStackAmount() + 1 >= AZ_INSTINCT_MAX)
+            {
+                player->RemoveAurasDueToSpell(AZ_INSTINCT_CHARGE);
+                player->CastSpell(player, AZ_INSTINCT_FRENESIE, CastSpellExtraArgs(true).AddSpellBP0(parCharge * AZ_INSTINCT_FACTEUR));
+                return;
+            }
+            charges->SetStackAmount(charges->GetStackAmount() + 1);
+            charges->RefreshDuration();
+            return;
+        }
+        player->CastSpell(player, AZ_INSTINCT_CHARGE, CastSpellExtraArgs(true).AddSpellBP0(parCharge));
+    }
+
+    // -----------------------------------------------------------------------
+    // Azimov : Rempart du Rêve (bouclier ; passifs 1002716 = légendaire, 1002717 = qualité 8)
+    // Quand le porteur subit des dégâts (d'un autre que lui) : X % (effet 0) de chances de gagner 1002718 (-5 %) / 1002719 (-10 %)
+    // de dégâts subis pendant 10 s ; un nouveau déclenchement renouvelle la durée.
+    // -----------------------------------------------------------------------
+    constexpr uint32 AZ_REMPART_LEGENDAIRE = 1002716;
+    constexpr uint32 AZ_REMPART_QUALITE8   = 1002717;
+    constexpr uint32 AZ_REMPART_BUFF5      = 1002718;
+    constexpr uint32 AZ_REMPART_BUFF8      = 1002719;
+
+    void AzimovRempart(Unit* attacker, Unit* victim, DamageEffectType damagetype)
+    {
+        if (damagetype == NODAMAGE || damagetype == SELF_DAMAGE)
+            return;
+        if (!victim || attacker == victim || !victim->IsAlive())
+            return;
+
+        Player* player = victim->ToPlayer();
+        if (!player)
+            return;
+
+        bool const q8 = player->HasAura(AZ_REMPART_QUALITE8);
+        AuraEffect const* chance = player->GetAuraEffect(q8 ? AZ_REMPART_QUALITE8 : AZ_REMPART_LEGENDAIRE, EFFECT_0);
+        if (!chance || !roll_chance_i(chance->GetAmount()))
+            return;
+
+        player->CastSpell(player, q8 ? AZ_REMPART_BUFF8 : AZ_REMPART_BUFF5, true);
+    }
 }
 
 /*static*/ void Unit::DealDamageMods(Unit const* victim, uint32& damage, uint32* absorb)
@@ -1004,6 +1106,10 @@ namespace
     AzimovChaineSang(attacker, victim, damagetype, spellProto);
     // Azimov : Masse de l'onde brisée
     AzimovOndeBrisee(attacker, victim, damagetype, spellProto);
+    // Azimov : Sceau du maître piégeur (Instinct du piégeur)
+    AzimovInstinctPiegeur(attacker, victim, damagetype);
+    // Azimov : Rempart du Rêve (bouclier)
+    AzimovRempart(attacker, victim, damagetype);
 
     if (victim->GetTypeId() == TYPEID_PLAYER)
     {
