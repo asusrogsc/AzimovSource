@@ -53,6 +53,7 @@
 #include "PartyPackets.h"
 #include "PathGenerator.h"
 #include "Pet.h"
+#include "AzimovDisenchant.h"
 #include "AzimovForge.h"
 #include "PhasingHandler.h"
 #include "Player.h"
@@ -4005,10 +4006,25 @@ void Spell::EffectEnchantHeldItem(SpellEffIndex effIndex)
     }
 }
 
-void Spell::EffectDisEnchant(SpellEffIndex /*effIndex*/)
+void Spell::EffectDisEnchant(SpellEffIndex effIndex)
 {
     if (effectHandleMode != SPELL_EFFECT_HANDLE_HIT_TARGET)
         return;
+
+    // Azimov : légendaires et butin du monde -> Puissance Azimov (pas de fenêtre de butin)
+    if (itemTarget && AzimovDisenchant::IsEligible(itemTarget->GetEntry()))
+    {
+        if (Player* caster = m_caster->ToPlayer())
+        {
+            if (!m_CastItem)
+                caster->UpdateCraftSkill(m_spellInfo);
+
+            ExecuteLogEffectDestroyItem(effIndex, itemTarget->GetEntry());
+            AzimovDisenchant::Disenchant(caster, itemTarget);
+            itemTarget = nullptr;
+        }
+        return;
+    }
 
     if (!itemTarget || !itemTarget->GetTemplate()->DisenchantID)
         return;

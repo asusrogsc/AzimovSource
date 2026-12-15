@@ -858,6 +858,104 @@ namespace
 
         player->CastSpell(victim->GetPosition(), AZ_PIEGES_SORTS[urand(0, 3)], true);
     }
+
+    // -----------------------------------------------------------------------
+    // Azimov : Lame de la fournaise (passifs 1002697 = légendaire, 1002698 = qualité 8)
+    // Une attaque automatique de mêlée qui touche a X % de chances (effet 0) de lancer « Cône de flammes » (1002699)
+    // devant le joueur ; dégâts de Feu = Y % (effet 1) de la puissance d'attaque de mêlée.
+    // -----------------------------------------------------------------------
+    constexpr uint32 AZ_FOURNAISE_LEGENDAIRE = 1002697;
+    constexpr uint32 AZ_FOURNAISE_QUALITE8   = 1002698;
+    constexpr uint32 AZ_FOURNAISE_CONE       = 1002699;
+
+    void AzimovFournaise(Unit* attacker, Unit* victim, DamageEffectType damagetype, SpellInfo const* spellProto)
+    {
+        // attaque automatique de mêlée seulement (le tir automatique a un sort)
+        if (spellProto || damagetype != DIRECT_DAMAGE || !attacker || !victim || attacker == victim)
+            return;
+
+        Player* player = attacker->ToPlayer();
+        if (!player)
+            return;
+
+        uint32 const passif = player->HasAura(AZ_FOURNAISE_QUALITE8) ? AZ_FOURNAISE_QUALITE8 : AZ_FOURNAISE_LEGENDAIRE;
+        AuraEffect const* chance = player->GetAuraEffect(passif, EFFECT_0);
+        AuraEffect const* ratio = player->GetAuraEffect(passif, EFFECT_1);
+        if (!chance || !ratio || !roll_chance_i(chance->GetAmount()))
+            return;
+
+        int32 const degats = std::max<int32>(1, int32(player->GetTotalAttackPowerValue(BASE_ATTACK) * ratio->GetAmount() / 100.0f));
+        player->CastSpell(player, AZ_FOURNAISE_CONE, CastSpellExtraArgs(true).AddSpellBP0(degats));
+    }
+
+    // -----------------------------------------------------------------------
+    // Azimov : Hache du sang chaîné (passifs 1002700 = légendaire, 1002701 = qualité 8)
+    // Une attaque automatique (mêlée ou tir automatique) qui touche a X % de chances (effet 0) de lancer « Chaîne de sang »
+    // (1002702, Ombre, 4 cibles) sur la cible ; dégâts = Y % (effet 1) de la puissance d'attaque (mêlée ou distance).
+    // -----------------------------------------------------------------------
+    constexpr uint32 AZ_SANG_LEGENDAIRE = 1002700;
+    constexpr uint32 AZ_SANG_QUALITE8   = 1002701;
+    constexpr uint32 AZ_SANG_CHAINE     = 1002702;
+
+    void AzimovChaineSang(Unit* attacker, Unit* victim, DamageEffectType damagetype, SpellInfo const* spellProto)
+    {
+        if (damagetype != DIRECT_DAMAGE && damagetype != SPELL_DIRECT_DAMAGE)
+            return;
+        if (spellProto && !spellProto->IsAutoRepeatRangedSpell())   // attaque blanche ou tir automatique seulement
+            return;
+        if (!attacker || !victim || attacker == victim || !victim->IsAlive())
+            return;
+
+        Player* player = attacker->ToPlayer();
+        if (!player)
+            return;
+
+        uint32 const passif = player->HasAura(AZ_SANG_QUALITE8) ? AZ_SANG_QUALITE8 : AZ_SANG_LEGENDAIRE;
+        AuraEffect const* chance = player->GetAuraEffect(passif, EFFECT_0);
+        AuraEffect const* ratio = player->GetAuraEffect(passif, EFFECT_1);
+        if (!chance || !ratio || !roll_chance_i(chance->GetAmount()))
+            return;
+
+        if (!player->IsValidAttackTarget(victim))
+            return;
+
+        WeaponAttackType const type = spellProto ? RANGED_ATTACK : BASE_ATTACK;
+        int32 const degats = std::max<int32>(1, int32(player->GetTotalAttackPowerValue(type) * ratio->GetAmount() / 100.0f));
+        player->CastSpell(victim, AZ_SANG_CHAINE, CastSpellExtraArgs(true).AddSpellBP0(degats));
+    }
+
+    // -----------------------------------------------------------------------
+    // Azimov : Masse de l'onde brisée (passifs 1002703 = légendaire, 1002704 = qualité 8)
+    // Une attaque automatique (mêlée ou tir automatique) qui touche a X % de chances (effet 0) de lancer « Onde brisée »
+    // (1002705, cône physique de 10 m devant le personnage) ; dégâts = Y % (effet 1) de la puissance d'attaque.
+    // -----------------------------------------------------------------------
+    constexpr uint32 AZ_ONDE_LEGENDAIRE = 1002703;
+    constexpr uint32 AZ_ONDE_QUALITE8   = 1002704;
+    constexpr uint32 AZ_ONDE_CONE       = 1002705;
+
+    void AzimovOndeBrisee(Unit* attacker, Unit* victim, DamageEffectType damagetype, SpellInfo const* spellProto)
+    {
+        if (damagetype != DIRECT_DAMAGE && damagetype != SPELL_DIRECT_DAMAGE)
+            return;
+        if (spellProto && !spellProto->IsAutoRepeatRangedSpell())   // attaque blanche ou tir automatique seulement
+            return;
+        if (!attacker || !victim || attacker == victim)
+            return;
+
+        Player* player = attacker->ToPlayer();
+        if (!player)
+            return;
+
+        uint32 const passif = player->HasAura(AZ_ONDE_QUALITE8) ? AZ_ONDE_QUALITE8 : AZ_ONDE_LEGENDAIRE;
+        AuraEffect const* chance = player->GetAuraEffect(passif, EFFECT_0);
+        AuraEffect const* ratio = player->GetAuraEffect(passif, EFFECT_1);
+        if (!chance || !ratio || !roll_chance_i(chance->GetAmount()))
+            return;
+
+        WeaponAttackType const type = spellProto ? RANGED_ATTACK : BASE_ATTACK;
+        int32 const degats = std::max<int32>(1, int32(player->GetTotalAttackPowerValue(type) * ratio->GetAmount() / 100.0f));
+        player->CastSpell(player, AZ_ONDE_CONE, CastSpellExtraArgs(true).AddSpellBP0(degats));
+    }
 }
 
 /*static*/ void Unit::DealDamageMods(Unit const* victim, uint32& damage, uint32* absorb)
@@ -900,6 +998,12 @@ namespace
     AzimovGivre(attacker, victim, damage);
     // Azimov : Lance du piégeur ardent
     AzimovPieges(attacker, victim, damagetype, spellProto);
+    // Azimov : Lame de la fournaise
+    AzimovFournaise(attacker, victim, damagetype, spellProto);
+    // Azimov : Hache du sang chaîné
+    AzimovChaineSang(attacker, victim, damagetype, spellProto);
+    // Azimov : Masse de l'onde brisée
+    AzimovOndeBrisee(attacker, victim, damagetype, spellProto);
 
     if (victim->GetTypeId() == TYPEID_PLAYER)
     {

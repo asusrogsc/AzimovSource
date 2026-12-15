@@ -7,6 +7,8 @@
  *   (même principe pour n'importe quelle qualité : Azimov.WorldLoot.Chance.Qualite5, .Qualite9...)
  *   Azimov.WorldLoot.Chance.Avant85 = -1   (chance des versions de niveau 10 à 80 ; absent ou -1 = Azimov.WorldLoot.Chance)
  *   Azimov.WorldLoot.Chance.Niveau85 = -1  (chance des versions de niveau 85 ; absent ou -1 = Azimov.WorldLoot.Chance)
+ *   Azimov.WorldLoot.Exclure = "48629"  (entrées de créatures sans butin du monde, séparées par des virgules ;
+ *                                        défaut 48629 = Fantassins de Schnottz, Uldum, quête « Le feu du ciel »)
  * Priorité : colonne chance de la table > Chance.Qualite<N> > Chance.Avant85 / Chance.Niveau85 > Chance.
  * La colonne chance de la table remplace cette valeur pour un légendaire si elle est > 0 (0 = valeur du .conf).
  * Lu à chaque monstre : « .reload config » suffit après un changement du .conf.
@@ -34,6 +36,8 @@
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "Random.h"
+#include "Util.h"
+#include <cstdlib>
 #include <map>
 #include <mutex>
 #include <string>
@@ -102,6 +106,19 @@ namespace
     }
 }
 
+// Azimov : créatures exclues du butin du monde (monstres en masse des quêtes de véhicule, etc.)
+static bool IsExcludedFromWorldLoot(uint32 entry)
+{
+    std::string const list = sConfigMgr->GetStringDefault("Azimov.WorldLoot.Exclure", "48629");
+    for (std::string_view token : Trinity::Tokenize(list, ',', false))
+    {
+        std::string const value(token);
+        if (std::strtoul(value.c_str(), nullptr, 10) == entry)
+            return true;
+    }
+    return false;
+}
+
 void AzimovWorldLoot::OnLootGenerated(Creature* creature, Player* looter)
 {
     if (!creature || !looter || !sConfigMgr->GetBoolDefault("Azimov.WorldLoot.Enable", true))
@@ -117,6 +134,8 @@ void AzimovWorldLoot::OnLootGenerated(Creature* creature, Player* looter)
     if (creature->IsCritter() || creature->IsPet() || creature->GetCharmerOrOwnerGUID().IsPlayer())
         return;
     if (creature->GetMap()->IsBattlegroundOrArena())
+        return;
+    if (IsExcludedFromWorldLoot(creature->GetEntry()))
         return;
 
     float const confChance = sConfigMgr->GetFloatDefault("Azimov.WorldLoot.Chance", 0.01f);

@@ -879,15 +879,15 @@ bool Guardian::InitStatsForLevel(uint8 petlevel)
                     break;
                 }
                 case ENTRY_VENOMOUS_SNAKE:
-                {
-                    SetBaseWeaponDamage(BASE_ATTACK, MINDAMAGE, float((petlevel / 2) - 25));
-                    SetBaseWeaponDamage(BASE_ATTACK, MAXDAMAGE, float((petlevel / 2) - 18));
-                    break;
-                }
                 case ENTRY_VIPER:
                 {
-                    SetBaseWeaponDamage(BASE_ATTACK, MINDAMAGE, float(petlevel / 2 - 10));
-                    SetBaseWeaponDamage(BASE_ATTACK, MAXDAMAGE, float(petlevel / 2));
+                    // Azimov : les serpents du Piège à serpents (chasseur, Lance du piégeur ardent) frappent selon la puissance
+                    // d'attaque à distance de leur maître (3 à 5 % par coup) au lieu de quelques points fixes (1-2 dégâts après armure).
+                    float const ap = m_owner ? m_owner->GetTotalAttackPowerValue(RANGED_ATTACK) : 0.0f;
+                    float const baseMin = GetEntry() == ENTRY_VIPER ? float(petlevel / 2 - 10) : float((petlevel / 2) - 25);
+                    float const baseMax = GetEntry() == ENTRY_VIPER ? float(petlevel / 2) : float((petlevel / 2) - 18);
+                    SetBaseWeaponDamage(BASE_ATTACK, MINDAMAGE, std::max(baseMin, ap * 0.03f));
+                    SetBaseWeaponDamage(BASE_ATTACK, MAXDAMAGE, std::max(baseMax, ap * 0.05f));
                     break;
                 }
                 case ENTRY_SPIRIT_WOLF:

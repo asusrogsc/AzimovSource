@@ -16,6 +16,8 @@
  */
 
 #include "Spell.h"
+#include "AzimovDisenchant.h"
+#include "Config.h"
 #include "CustomStats.h"
 #include "Battlefield.h"
 #include "BattlefieldMgr.h"
@@ -7554,6 +7556,14 @@ SpellCastResult Spell::CheckItems(uint32* param1 /*= nullptr*/, uint32* param2 /
                 ItemTemplate const* itemProto = m_targets.GetItemTarget()->GetTemplate();
                 if (!itemProto)
                     return SPELL_FAILED_CANT_BE_DISENCHANTED;
+
+                // Azimov : légendaires et butin du monde -> Puissance Azimov
+                if (AzimovDisenchant::IsEligible(itemProto->GetId()))
+                {
+                    if (player->GetSkillValue(SKILL_ENCHANTING) < uint32(std::max(1, sConfigMgr->GetIntDefault("Azimov.Desenchantement.Competence", 1))))
+                        return SPELL_FAILED_LOW_CASTLEVEL;
+                    break;
+                }
 
                 uint32 item_quality = itemProto->GetQuality();
                 // 2.0.x addon: Check player enchanting level against the item disenchanting requirements
