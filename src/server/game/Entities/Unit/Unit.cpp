@@ -12609,6 +12609,7 @@ uint32 Unit::GetModelForTotem(PlayerTotemType totemType)
     switch (getRace())
     {
         case RACE_ORC:
+        case RACE_MAGHAR_ORC: // Azimov : totems orcs pour les Mag'har
         {
             switch (totemType)
             {
@@ -12670,6 +12671,7 @@ uint32 Unit::GetModelForTotem(PlayerTotemType totemType)
         }
         case RACE_DRAENEI:
         case RACE_LIGHTFORGED_DRAENEI: // Azimov : totems draeneis
+        case RACE_VOID_ELF:            // Azimov : totems draeneis (cristaux) pour les Elfes du Vide
         {
             switch (totemType)
             {

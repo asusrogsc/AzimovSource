@@ -65,7 +65,9 @@ void Totem::InitStats(uint32 duration)
         GetOwner()->ToPlayer()->SendDirectMessage(&data);
 
         // set display id depending on caster's race
-        SetDisplayId(GetOwner()->GetModelForTotem(PlayerTotemType(m_Properties->ID)));
+        // Azimov : race sans modèle de totem -> on garde le modèle du PNJ (0 = cube blanc et bleu)
+        if (uint32 totemDisplay = GetOwner()->GetModelForTotem(PlayerTotemType(m_Properties->ID)))
+            SetDisplayId(totemDisplay);
     }
 
     Minion::InitStats(duration);
