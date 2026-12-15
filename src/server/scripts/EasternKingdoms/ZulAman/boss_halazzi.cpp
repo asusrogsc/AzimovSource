@@ -16,6 +16,7 @@
  */
 
 #include "ScriptMgr.h"
+#include "Player.h"
 #include "InstanceScript.h"
 #include "ObjectAccessor.h"
 #include "ScriptedCreature.h"
@@ -43,6 +44,9 @@ enum Events : uint32
     EVENT_FIXATE, EVENT_SHRED, EVENT_FLURRY, EVENT_CLEAR_FIXATE
 };
 constexpr uint32 GROUP_AVATAR = 1, GROUP_SPLIT = 2;
+// Azimov : textes (creature_text 23577) et berserk
+enum Texts : uint8 { SAY_AGGRO = 0, SAY_SPLIT = 1, SAY_MERGE = 2, SAY_BERSERK = 4, SAY_SLAY = 5, SAY_DEATH = 6, SAY_EVENT = 7 };
+constexpr uint32 SPELL_BERSERK = 45078, EVENT_BERSERK = 40;
 constexpr uint32 NPC_LYNX = 24143, NPC_LIGHTNING = 24224, NPC_WATER = 52755;
 constexpr int32 ACTION_MERGE = 20;
 
@@ -72,7 +76,11 @@ struct boss_halazzi : public BossAI
     {
         BossAI::JustEngagedWith(who);
         if (instance->GetBossState(DATA_HALAZZI) == IN_PROGRESS)
+        {
+            Talk(SAY_AGGRO);
             AvatarEvents();
+            events.ScheduleEvent(EVENT_BERSERK, 10min);
+        }
     }
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
@@ -121,6 +129,7 @@ struct boss_halazzi : public BossAI
         me->InterruptNonMeleeSpells(false);
         me->RemoveAurasDueToSpell(SPELL_ENRAGE);
         me->RemoveAurasDueToSpell(SPELL_LYNX_FORM);
+        Talk(SAY_SPLIT);
         DoCastSelf(SPELL_SPLIT, true); // 2-second transformation, then43573 heals to full.
         events.ScheduleEvent(EVENT_FINISH_SPLIT, 2100ms, GROUP_SPLIT);
     }
@@ -163,6 +172,7 @@ struct boss_halazzi : public BossAI
         // Removing43573 restores the native23577display. Do not cast43271:
         // its reference DBC points at missing trigger43537.
         me->SetHealth(std::max<uint32>(1, _savedHealth));
+        Talk(SAY_MERGE);
         AvatarEvents();
     }
 
@@ -179,7 +189,13 @@ struct boss_halazzi : public BossAI
             DoAction(ACTION_MERGE);
     }
 
-    void JustDied(Unit* /*killer*/) override { _JustDied(); }
+    void KilledUnit(Unit* victim) override
+    {
+        if (victim->GetTypeId() == TYPEID_PLAYER)
+            Talk(SAY_SLAY);
+    }
+
+    void JustDied(Unit* /*killer*/) override { _JustDied(); Talk(SAY_DEATH); }
 
     void UpdateAI(uint32 diff) override
     {
@@ -192,6 +208,7 @@ struct boss_halazzi : public BossAI
         {
             switch (eventId)
             {
+                case EVENT_BERSERK: Talk(SAY_BERSERK); DoCastSelf(SPELL_BERSERK, true); break;
                 case EVENT_BEGIN_SPLIT: BeginSplit(); break;
                 case EVENT_FINISH_SPLIT: FinishSplit(); break;
                 case EVENT_BEGIN_MERGE: Merge(); break;
@@ -219,7 +236,21 @@ struct boss_halazzi : public BossAI
         if (!_transition)
             DoMeleeAttackIfReady();
     }
+    // Azimov : réplique d'approche, une seule fois (premier joueur à 50 m, boss pas encore tué)
+    void MoveInLineOfSight(Unit* who) override
+    {
+        if (!_introDone && who && who->GetTypeId() == TYPEID_PLAYER && who->IsAlive()
+            && !who->ToPlayer()->IsGameMaster() && !me->IsEngaged()
+            && instance->GetBossState(DATA_HALAZZI) != DONE && me->IsWithinDistInMap(who, 50.0f))
+        {
+            _introDone = true;
+            Talk(SAY_EVENT);
+        }
+        BossAI::MoveInLineOfSight(who);
+    }
+
 private:
+    bool _introDone = false;
     uint32 _splits = 0, _savedHealth = 0;
     bool _split = false, _pendingSplit = false, _pendingMerge = false, _transition = false, _finalTotems = false;
 };

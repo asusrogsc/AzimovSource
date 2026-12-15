@@ -188,6 +188,14 @@ struct boss_nalorakk : public BossAI
 
     void MoveInLineOfSight(Unit* who) override
     {
+        // Azimov : réplique d'approche (une seule fois, à 70 m, avant la 1re vague)
+        if (!_introDone && _waveEventInProgress && _wave == 0 && !_waiting && who && who->GetTypeId() == TYPEID_PLAYER
+            && who->IsAlive() && !who->ToPlayer()->IsGameMaster() && me->IsWithinDistInMap(who, 70.0f))
+        {
+            _introDone = true;
+            Talk(SAY_EVENT);
+        }
+
         if (!_waveEventInProgress)
         {
             BossAI::MoveInLineOfSight(who);
@@ -413,6 +421,7 @@ struct boss_nalorakk : public BossAI
 
 private:
     bool _waveEventInProgress = false;
+    bool _introDone = false;
     bool _waiting = false;
     bool _moving = false;
     bool _bear = false;

@@ -16,6 +16,7 @@
  */
 
 #include "ScriptMgr.h"
+#include "Player.h"
 #include "ScriptedCreature.h"
 #include "InstanceScript.h"
 #include "MotionMaster.h"
@@ -38,7 +39,8 @@ enum Texts
     SAY_HATCH_ALL_EGGS          = 4,
     SAY_SUMMON_AMANI_HATCHER    = 5,
     SAY_SLAY                    = 6,
-    SAY_DEATH                   = 7
+    SAY_DEATH                   = 7,
+    SAY_BERSERK                 = 8   // Azimov
 };
 
 enum Spells
@@ -47,6 +49,7 @@ enum Spells
     SPELL_FLAME_BREATH                  = 43140,
     SPELL_FLAME_BREATH_AREA_EFFECT      = 97497,
     SPELL_FRENZY                        = 44779,
+    SPELL_BERSERK                       = 45078,   // Azimov
     SPELL_TELEPORT_TO_CENTER            = 43098,
     SPELL_SUMMON_ALL_PLAYERS            = 43096,
     SPELL_FIRE_BOMB                     = 42621,
@@ -88,6 +91,7 @@ enum Events
     EVENT_FIRE_BOMB,
     EVENT_DETONATE_FIRE_BOMBS,
     EVENT_SUMMON_AMANISHI_HATCHER,
+    EVENT_BERSERK,   // Azimov
 
     // Amani'shi Hatcher
     EVENT_MOVE_TO_EGGS,
@@ -141,6 +145,7 @@ struct boss_janalai : public BossAI
         events.ScheduleEvent(EVENT_FLAME_BREATH, 7s);
         events.ScheduleEvent(EVENT_SUMMON_AMANISHI_HATCHER, 12s);
         events.ScheduleEvent(EVENT_TELEPORT_TO_CENTER, 55s);
+        events.ScheduleEvent(EVENT_BERSERK, 10min);
     }
 
     void JustDied(Unit* /*killer*/) override
@@ -217,6 +222,10 @@ struct boss_janalai : public BossAI
         {
             switch (eventId)
             {
+                case EVENT_BERSERK:
+                    Talk(SAY_BERSERK);
+                    DoCastSelf(SPELL_BERSERK, true);
+                    break;
                 case EVENT_FLAME_BREATH:
                     // Flame Breath targets non-tank targets only.
                     if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 50.f, true, false))
@@ -294,7 +303,21 @@ struct boss_janalai : public BossAI
 
         DoMeleeAttackIfReady();
     }
+    // Azimov : réplique d'approche, une seule fois (premier joueur à 50 m, boss pas encore tué)
+    void MoveInLineOfSight(Unit* who) override
+    {
+        if (!_introDone && who && who->GetTypeId() == TYPEID_PLAYER && who->IsAlive()
+            && !who->ToPlayer()->IsGameMaster() && !me->IsEngaged()
+            && instance->GetBossState(DATA_JANALAI) != DONE && me->IsWithinDistInMap(who, 50.0f))
+        {
+            _introDone = true;
+            Talk(SAY_INTRO);
+        }
+        BossAI::MoveInLineOfSight(who);
+    }
+
 private:
+    bool _introDone = false;
     bool _frenzied;
     bool _hatchedAllEggs;
 };

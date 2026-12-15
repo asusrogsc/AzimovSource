@@ -39,6 +39,8 @@ constexpr uint32 SPELL_BOLTS = 43383, SPELL_DRAIN = 44131, SPELL_SIPHON = 43501;
 constexpr std::array<uint32, 4> ServantEntries = { 24240, 24242, 24244, 24246 };
 enum Events : uint32 { EVENT_BOLTS = 1, EVENT_DRAIN, EVENT_SIPHON, EVENT_COPY_END, EVENT_COPY_0 = 20 };
 constexpr uint32 COPY_GROUP = 2;
+// Azimov : textes (creature_text 24239)
+enum Texts : uint8 { SAY_AGGRO = 0, SAY_BERSERK = 1, SAY_SLAY = 2, SAY_CHARM = 3, SAY_DRAIN_POWER = 4, SAY_SPIRIT_BOLTS = 5, SAY_PET_DIES = 6, SAY_DEATH = 7 };
 enum class Target : uint8 { Victim, Random, Self, Friendly, Ground };
 struct Ability { uint32 spell; Target target; uint32 repeat; };
 using Abilities = std::array<Ability, 4>;
@@ -157,6 +159,7 @@ struct boss_hexlord_malacrass : public BossAI
         for (Creature* servant : FindServants(me))
             if (servant->IsAlive())
                 DoZoneInCombat(servant);
+        Talk(SAY_AGGRO);
         events.ScheduleEvent(EVENT_BOLTS, 20s);
     }
 
@@ -207,9 +210,16 @@ struct boss_hexlord_malacrass : public BossAI
         events.Repeat(Milliseconds(ability.repeat));
     }
 
+    void KilledUnit(Unit* victim) override
+    {
+        if (victim->GetTypeId() == TYPEID_PLAYER)
+            Talk(SAY_SLAY);
+    }
+
     void JustDied(Unit* /*killer*/) override
     {
         _JustDied();
+        Talk(SAY_DEATH);
         me->RemoveAllGameObjects();
         instance->instance->DoOnPlayers([&](Player* player) { player->RemoveAurasDueToSpell(SPELL_SIPHON, me->GetGUID()); });
         for (Creature* servant : FindServants(me))
@@ -251,15 +261,19 @@ struct boss_hexlord_malacrass : public BossAI
                 case EVENT_BOLTS:
                     events.CancelEventGroup(COPY_GROUP);
                     _copiedClass = 0;
+                    Talk(SAY_SPIRIT_BOLTS);
                     DoCastSelf(SPELL_BOLTS);
                     events.ScheduleEvent(EVENT_DRAIN, 6s);
                     events.ScheduleEvent(EVENT_SIPHON, 7s);
                     events.Repeat(45s);
                     break;
-                case EVENT_DRAIN: DoCastAOE(SPELL_DRAIN); break;
+                case EVENT_DRAIN: Talk(SAY_DRAIN_POWER); DoCastAOE(SPELL_DRAIN); break;
                 case EVENT_SIPHON:
                     if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 100.0f, true))
+                    {
+                        Talk(SAY_CHARM);
                         DoCast(target, SPELL_SIPHON);
+                    }
                     //43501 has ALLOW_ACTIONS_DURING_CHANNEL. Never clear engine cast state.
                     break;
                 case EVENT_COPY_END:
@@ -286,6 +300,14 @@ struct npc_zulaman_rc1_malacrass_servant : public ScriptedAI
 {
     npc_zulaman_rc1_malacrass_servant(Creature* creature) : ScriptedAI(creature) { }
     void Reset() override { _events.Reset(); }
+    void JustDied(Unit* /*killer*/) override
+    {
+        // Azimov : réplique de Malacrass à la mort d'un serviteur
+        if (InstanceScript* script = me->GetInstanceScript())
+            if (Creature* boss = script->GetCreature(DATA_HEXLORD_MALACRASS))
+                if (boss->IsAlive() && boss->IsAIEnabled())
+                    boss->AI()->Talk(SAY_PET_DIES);
+    }
     void JustAppeared() override
     {
         if (InstanceScript* script = me->GetInstanceScript())

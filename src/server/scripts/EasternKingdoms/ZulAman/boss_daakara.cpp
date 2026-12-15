@@ -34,6 +34,13 @@
 
 namespace ZulAman::Daakara
 {
+// Azimov : textes (creature_text 23863)
+enum Texts : uint8
+{
+    SAY_INTRO = 0, SAY_AGGRO = 1, SAY_PLAYER_KILL = 2, SAY_FIRE_BREATH = 3,
+    SAY_TRANSFORMS_BEAR = 4, SAY_TRANSFORMS_EAGLE = 5, SAY_TRANSFORMS_LYNX = 6, SAY_TRANSFORMS_DRAGONHAWK = 7,
+    SAY_DEATH = 12
+};
 enum Spells : uint32
 {
     SPELL_WHIRLWIND = 17207, SPELL_GRIEVOUS = 43093, SPELL_GRIEVOUS_H = 97639,
@@ -125,6 +132,7 @@ struct boss_daakara : public BossAI
         BossAI::JustEngagedWith(who);
         if (instance->GetBossState(DATA_DAAKARA) != IN_PROGRESS)
             return;
+        Talk(SAY_AGGRO);
         events.ScheduleEvent(EVENT_GRIEVOUS, 5s, FORM_GROUP);
         events.ScheduleEvent(EVENT_WHIRLWIND, 7s, FORM_GROUP);
     }
@@ -155,18 +163,21 @@ struct boss_daakara : public BossAI
         switch (_form)
         {
             case Form::Bear:
+                Talk(SAY_TRANSFORMS_BEAR);
                 DoCastSelf(SPELL_BEAR, true);
                 events.ScheduleEvent(EVENT_OVERPOWER, 5s, FORM_GROUP);
                 events.ScheduleEvent(EVENT_SURGE, 8s, FORM_GROUP);
                 events.ScheduleEvent(EVENT_PARALYSIS, 12s, FORM_GROUP);
                 break;
             case Form::Lynx:
+                Talk(SAY_TRANSFORMS_LYNX);
                 DoCastSelf(SPELL_LYNX, true);
                 DoCastSelf(SPELL_SUMMON_LYNX, true); // DBC summons exactly2, not two double casts.
                 events.ScheduleEvent(EVENT_RUSH, 8s, FORM_GROUP);
                 events.ScheduleEvent(EVENT_CLAW, 15s, FORM_GROUP);
                 break;
             case Form::Eagle:
+                Talk(SAY_TRANSFORMS_EAGLE);
                 DoCastSelf(SPELL_EAGLE, true);
                 me->AttackStop();
                 me->SetReactState(REACT_PASSIVE);
@@ -181,6 +192,7 @@ struct boss_daakara : public BossAI
                 events.ScheduleEvent(EVENT_LIGHTNING, 12s, FORM_GROUP);
                 break;
             case Form::Dragonhawk:
+                Talk(SAY_TRANSFORMS_DRAGONHAWK);
                 DoCastSelf(SPELL_DRAGONHAWK, true);
                 events.ScheduleEvent(EVENT_WHIRL, 5s, FORM_GROUP);
                 events.ScheduleEvent(EVENT_BREATH, 9s, FORM_GROUP);
@@ -238,8 +250,15 @@ struct boss_daakara : public BossAI
             DoZoneInCombat(summon);
     }
 
+    void KilledUnit(Unit* victim) override
+    {
+        if (victim->GetTypeId() == TYPEID_PLAYER)
+            Talk(SAY_PLAYER_KILL);
+    }
+
     void JustDied(Unit* /*killer*/) override
     {
+        Talk(SAY_DEATH);
         ClearClaw();
         RemoveForms();
         CleanupPlayers(true);
@@ -330,6 +349,7 @@ struct boss_daakara : public BossAI
                     if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 60.0f, true))
                     {
                         me->SetFacingToObject(target);
+                        Talk(SAY_FIRE_BREATH);
                         DoCast(target, SPELL_BREATH);
                     }
                     events.Repeat(15s);
@@ -348,7 +368,21 @@ struct boss_daakara : public BossAI
         if (_form != Form::Eagle && !_clawWaiting && !_clawHits)
             DoMeleeAttackIfReady();
     }
+    // Azimov : réplique d'approche, une seule fois (premier joueur à 60 m, boss pas encore tué)
+    void MoveInLineOfSight(Unit* who) override
+    {
+        if (!_introDone && who && who->GetTypeId() == TYPEID_PLAYER && who->IsAlive()
+            && !who->ToPlayer()->IsGameMaster() && !me->IsEngaged()
+            && instance->GetBossState(DATA_DAAKARA) != DONE && me->IsWithinDistInMap(who, 60.0f))
+        {
+            _introDone = true;
+            Talk(SAY_INTRO);
+        }
+        BossAI::MoveInLineOfSight(who);
+    }
+
 private:
+    bool _introDone = false;
     Form _form = Form::Troll;
     uint32 _phase = 0, _clawHits = 0, _rushHits = 0;
     bool _pendingPhase = false, _clawWaiting = false;

@@ -22,6 +22,7 @@
 #include "ObjectAccessor.h"
 #include "PassiveAI.h"
 #include "ScriptMgr.h"
+#include "Player.h"
 #include "ScriptedCreature.h"
 #include "Spell.h"
 #include "SpellAuraEffects.h"
@@ -39,7 +40,9 @@ enum Texts
     SAY_SUMMON_EAGLES               = 1,
     SAY_ANNOUNCE_ELECTRICAL_STORM   = 2,
     SAY_SLAY                        = 3,
-    SAY_DEATH                       = 4
+    SAY_DEATH                       = 4,
+    SAY_BERSERK                     = 5,  // Azimov
+    SAY_EVENT                       = 6   // Azimov : approche
 };
 
 enum Spells
@@ -49,6 +52,7 @@ enum Spells
     SPELL_CALL_LIGHTNING                = 43661,
     SPELL_GUST_OF_WIND                  = 43621,
     SPELL_ELECTRICAL_STORM              = 43648,
+    SPELL_BERSERK                       = 45078,   // Azimov
 
     // Soaring Eagle
     SPELL_EAGLE_SWOOP                   = 44732,
@@ -86,6 +90,7 @@ enum Events
     EVENT_START_RAIN,
     EVENT_END_RAIN,
     EVENT_SUMMON_SOARING_EAGLES,
+    EVENT_BERSERK,   // Azimov
 
     // Soaring Eagle
     EVENT_EAGLE_SWOOP,
@@ -307,6 +312,7 @@ struct boss_akilzon : public BossAI
         events.ScheduleEvent(EVENT_ELECTRICAL_STORM, 49s);
         events.ScheduleEvent(EVENT_START_RAIN, 41s);
         events.ScheduleEvent(EVENT_SUMMON_SOARING_EAGLES, 11s);
+        events.ScheduleEvent(EVENT_BERSERK, 10min);
     }
 
     void JustDied(Unit* /*killer*/) override
@@ -352,6 +358,10 @@ struct boss_akilzon : public BossAI
         {
             switch (eventId)
             {
+                case EVENT_BERSERK:
+                    Talk(SAY_BERSERK);
+                    DoCastSelf(SPELL_BERSERK, true);
+                    break;
                 case EVENT_STATIC_DISRUPTION:
                     if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, NonTankTargetSelector(me)))
                         DoCast(target, SPELL_STATIC_DISRUPTION);
@@ -411,6 +421,21 @@ struct boss_akilzon : public BossAI
         }
         DoMeleeAttackIfReady();
     }
+    // Azimov : réplique d'approche, une seule fois (premier joueur à 60 m, boss pas encore tué)
+    void MoveInLineOfSight(Unit* who) override
+    {
+        if (!_introDone && who && who->GetTypeId() == TYPEID_PLAYER && who->IsAlive()
+            && !who->ToPlayer()->IsGameMaster() && !me->IsEngaged()
+            && instance->GetBossState(DATA_ALKILZON) != DONE && me->IsWithinDistInMap(who, 60.0f))
+        {
+            _introDone = true;
+            Talk(SAY_EVENT);
+        }
+        BossAI::MoveInLineOfSight(who);
+    }
+
+private:
+    bool _introDone = false;
 };
 
 struct npc_akilzon_soaring_eagle : public PassiveAI
