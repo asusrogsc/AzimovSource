@@ -297,6 +297,33 @@ namespace AzimovDoubleJump
     std::mutex s_lock;
     std::unordered_map<ObjectGuid, uint32> s_armed;   // joueur -> heure (ms) de l'armement
     std::unordered_map<ObjectGuid, uint32> s_grounded; // joueur -> dernier retrait forcé du vol (ms), anti-spam
+    std::unordered_map<ObjectGuid, uint32> s_pendingLeap; // joueur -> heure du second appui : saut lancé quand le client a retiré le vol
+    std::unordered_map<ObjectGuid, uint32> s_leapAt;      // joueur -> heure du saut lancé (le garde-fou se tait un moment)
+    constexpr uint32 LEAP_ACK_TIMEOUT_MS = 400;   // si le client ne confirme pas le retrait du vol, on lance quand même
+    constexpr uint32 LEAP_GRACE_MS       = 1000;  // paquets en retard (drapeau de vol) ignorés après le saut
+
+    // Lance le saut une fois que le client a appliqué le retrait du vol. Envoyé en même temps que le retrait,
+    // le knockback était écrasé par le passage « vol -> chute » du client : le personnage retombait sur place.
+    void LaunchLeap(Player* player)
+    {
+        uint32 now = GameTime::GetGameTimeMS();
+        {
+            std::lock_guard<std::mutex> guard(s_lock);
+            if (!s_pendingLeap.erase(player->GetGUID()))
+                return;
+            s_leapAt[player->GetGUID()] = now ? now : 1;
+        }
+        if (player->IsAlive() && !player->HasAura(SPELL_DOUBLE_JUMP_USED))
+            player->CastSpell(player, SPELL_DOUBLE_JUMP, true);
+    }
+
+    // Appelé par CMSG_MOVE_SET_CAN_FLY_ACK : le client confirme qu'il ne vole plus
+    void OnCanFlyAck(Player* player, MovementInfo const& movementInfo)
+    {
+        if (!player || player->getClass() != CLASS_DEMON_HUNTER || (movementInfo.flags & MOVEMENTFLAG_CAN_FLY))
+            return;
+        LaunchLeap(player);
+    }
 
     // Vol légitime (monture volante, sort de vol, véhicule, taxi) : on ne touche à rien
     bool HasRealFlight(Player* player)
@@ -362,8 +389,34 @@ namespace AzimovDoubleJump
             return;
         }
 
+        // Saut en attente : le client n'a pas encore confirmé le retrait du vol
+        uint32 pendingAt = 0, leapAt = 0;
+        {
+            std::lock_guard<std::mutex> guard(s_lock);
+            auto p = s_pendingLeap.find(player->GetGUID());
+            if (p != s_pendingLeap.end())
+                pendingAt = p->second;
+            auto l = s_leapAt.find(player->GetGUID());
+            if (l != s_leapAt.end())
+            {
+                if (now - l->second <= LEAP_GRACE_MS)
+                    leapAt = l->second;
+                else
+                    s_leapAt.erase(l);
+            }
+        }
+        if (pendingAt)
+        {
+            if (!(movementInfo.flags & (MOVEMENTFLAG_CAN_FLY | MOVEMENTFLAG_FLYING)) || now - pendingAt > LEAP_ACK_TIMEOUT_MS)
+                LaunchLeap(player);
+            return;
+        }
+
         if (!armedAt)
         {
+            if (leapAt)
+                return; // paquets en retard juste après le saut : ne pas renvoyer de retrait du vol pendant l'impulsion
+
             // Garde-fou : un chasseur de démons qui vole (ou peut voler) sans raison est remis au sol (une fois par 500 ms)
             if ((movementInfo.flags & (MOVEMENTFLAG_CAN_FLY | MOVEMENTFLAG_FLYING)) && !HasRealFlight(player))
             {
@@ -387,9 +440,12 @@ namespace AzimovDoubleJump
         if (opcode == MSG_MOVE_START_ASCEND || (movementInfo.flags & MOVEMENTFLAG_FLYING))
         {
             bool valide = (now - armedAt) <= ARM_DURATION_MS && player->IsAlive() && !player->HasAura(SPELL_DOUBLE_JUMP_USED);
-            Disarm(player);
             if (valide)
-                player->CastSpell(player, SPELL_DOUBLE_JUMP, true);
+            {
+                std::lock_guard<std::mutex> guard(s_lock);
+                s_pendingLeap[player->GetGUID()] = now ? now : 1;
+            }
+            Disarm(player); // retire le vol ; le saut part à la confirmation du client (OnCanFlyAck) ou au délai
             return;
         }
 
@@ -894,6 +950,11 @@ void WorldSession::HandleMoveSetCanFlyAckOpcode(WorldPacket& recvData)
         return;
 
     Unit* mover = ObjectAccessor::GetUnit(*_player, movementInfo.guid);
+    if (!mover)
+        return;
+
+    // Azimov : Double saut du chasseur de démons, lancé quand le client a bien retiré le vol
+    AzimovDoubleJump::OnCanFlyAck(mover->ToPlayer(), movementInfo);
 
     // verify that we have a pending change for the change type and that the counter equals our expected change in case we are about to receive multiple ack messages for the same type
     PlayerMovementPendingChange const* pendingChange = mover->GetPendingMovementChange(MovementChangeType::SET_CAN_FLY);
