@@ -48,6 +48,8 @@
 #include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "SpellAuraEffects.h"
+#include "SpellScript.h"
 #include "Stats.h"
 #include "WorldSession.h"
 #include "CellImpl.h"
@@ -476,6 +478,17 @@ namespace
 
     // Crochet du cœur : Puissance Azimov gagnée (toute source, hors remboursement / commande).
     // Bonus = gain x % des talents ; la partie décimale se joue aux dés (1 point à 5 % = 5 % de chances de +1).
+    // Potions de puissance Azimov (1002722 / 1002723 / 1002724, aura factice = %) : la plus forte compte.
+    uint32 const AzimovPowerPotions[3] = { 1002722, 1002723, 1002724 };
+    int32 AzimovPotionPowerPct(Player const* player)
+    {
+        int32 best = 0;
+        for (uint32 spellId : AzimovPowerPotions)
+            if (AuraEffect const* eff = player->GetAuraEffect(spellId, EFFECT_0))
+                best = std::max(best, eff->GetAmount());
+        return best;
+    }
+
     int32 OnCurrencyGain(Player* player, uint32 currencyId, int32 amount)
     {
         if (!player || amount <= 0 || currencyId != CurrencyId())
@@ -484,6 +497,7 @@ namespace
         for (uint32 id : GetOwned(player))
             if (AzTalent const* t = GetTalent(id))
                 pct += t->powerPct;
+        pct += float(AzimovPotionPowerPct(player));                          // potions de puissance Azimov
         if (pct <= 0.0f)
             return amount;
         float bonus = float(amount) * pct / 100.0f;
@@ -1320,8 +1334,36 @@ public:
     }
 };
 
+// Potions Azimov (1002720-1002724) : durée de 24 h ; une potion de puissance remplace les autres.
+class spell_azimov_potion_24h : public AuraScript
+{
+    static constexpr int32 DUREE = 24 * HOUR * IN_MILLISECONDS;
+
+    void AfterApply(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        Aura* aura = GetAura();
+        // première prise seulement (une aura rechargée à la connexion garde son temps restant)
+        if (aura->GetMaxDuration() != DUREE)
+        {
+            aura->SetMaxDuration(DUREE);
+            aura->SetDuration(DUREE);
+        }
+        uint32 const id = GetId();
+        if (id >= 1002722 && id <= 1002724)
+            for (uint32 other : AzimovPowerPotions)
+                if (other != id)
+                    GetTarget()->RemoveAurasDueToSpell(other);
+    }
+
+    void Register() override
+    {
+        AfterEffectApply.Register(&spell_azimov_potion_24h::AfterApply, EFFECT_0, SPELL_AURA_ANY, AURA_EFFECT_HANDLE_REAL);
+    }
+};
+
 void AddSC_azimov_talents()
 {
+    RegisterSpellScript(spell_azimov_potion_24h);
     AzimovBeforeInventoryLoad = &EarlyLoad;
     AzimovGatherNodeLooted = &OnGatherNodeLooted;
     AzimovSkinningLooted = &OnSkinningLooted;

@@ -21,7 +21,7 @@ namespace
     std::unordered_map<uint32, uint8> sTiers;   // variante de la Forge -> palier (4 = Béni par Azimov)
     std::once_flag sLoaded;
 
-    uint32 const QUALITE_EXCLUE = 8;
+    uint32 const QUALITE_AZIMOV = 8;   // qualité custom 8 (rouge)
 
     bool IsEquipment(ItemTemplate const* proto)
     {
@@ -39,17 +39,17 @@ namespace
                 {
                     uint32 item = result->Fetch()[0].GetUInt32();
                     if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item))
-                        if (proto->GetQuality() != QUALITE_EXCLUE && IsEquipment(proto))
+                        if (IsEquipment(proto))
                             sEligible.insert(item);
                 } while (result->NextRow());
             }
         }
 
-        // 2. légendaires custom (qualité 5, ID >= 1 000 000)
+        // 2. légendaires custom (qualité 5) et objets de qualité 8, ID >= 1 000 000
         for (auto const& itr : *sObjectMgr->GetItemTemplateStore())
         {
             ItemTemplate const& proto = itr.second;
-            if (itr.first >= 1000000 && proto.GetQuality() == ITEM_QUALITY_LEGENDARY && IsEquipment(&proto))
+            if (itr.first >= 1000000 && (proto.GetQuality() == ITEM_QUALITY_LEGENDARY || proto.GetQuality() == QUALITE_AZIMOV) && IsEquipment(&proto))
                 sEligible.insert(itr.first);
         }
 
@@ -67,7 +67,7 @@ namespace
                     sTiers[variant] = tier;
                     if (sEligible.count(base))
                         if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(variant))
-                            if (proto->GetQuality() != QUALITE_EXCLUE && IsEquipment(proto))
+                            if (IsEquipment(proto))
                                 sEligible.insert(variant);
                 } while (result->NextRow());
             }
@@ -83,7 +83,14 @@ bool AzimovDisenchant::IsEligible(uint32 itemId)
         return false;
 
     std::call_once(sLoaded, Load);
-    return sEligible.count(itemId) != 0;
+    if (!sEligible.count(itemId))
+        return false;
+
+    // qualité 8 : option séparée
+    if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemId))
+        if (proto->GetQuality() == QUALITE_AZIMOV && !sConfigMgr->GetBoolDefault("Azimov.Desenchantement.Qualite8.Enable", true))
+            return false;
+    return true;
 }
 
 uint32 AzimovDisenchant::Disenchant(Player* player, Item* item)
@@ -91,14 +98,18 @@ uint32 AzimovDisenchant::Disenchant(Player* player, Item* item)
     if (!player || !item || !IsEligible(item->GetEntry()))
         return 0;
 
+    // qualité 8 : valeurs Qualite8.* ; sinon valeurs de base
+    bool q8 = item->GetTemplate()->GetQuality() == QUALITE_AZIMOV;
+    std::string const prefix = q8 ? "Azimov.Desenchantement.Qualite8." : "Azimov.Desenchantement.";
+
     uint32 amount;
     auto tier = sTiers.find(item->GetEntry());
     if (tier != sTiers.end() && tier->second == 4)
-        amount = uint32(std::max(0, sConfigMgr->GetIntDefault("Azimov.Desenchantement.Beni", 50)));
+        amount = uint32(std::max(0, sConfigMgr->GetIntDefault(prefix + "Beni", q8 ? 100 : 50)));
     else
     {
-        int32 mini = std::max(0, sConfigMgr->GetIntDefault("Azimov.Desenchantement.Min", 10));
-        int32 maxi = std::max(mini, sConfigMgr->GetIntDefault("Azimov.Desenchantement.Max", 25));
+        int32 mini = std::max(0, sConfigMgr->GetIntDefault(prefix + "Min", q8 ? 25 : 10));
+        int32 maxi = std::max(mini, sConfigMgr->GetIntDefault(prefix + "Max", q8 ? 50 : 25));
         amount = urand(uint32(mini), uint32(maxi));
     }
 
