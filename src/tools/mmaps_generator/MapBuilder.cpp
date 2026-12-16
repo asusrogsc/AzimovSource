@@ -119,7 +119,10 @@ namespace MMAP
         getDirContents(files, "maps");
         for (uint32 i = 0; i < files.size(); ++i)
         {
-            mapID = uint32(atoi(files[i].substr(0,3).c_str()));
+            // Azimov : IDs de map a 4 chiffres (1400, 1402...) -> nom = <id><YY><XX>.map
+            if (files[i].size() < 11 || files[i].substr(files[i].size() - 4) != ".map")
+                continue;
+            mapID = uint32(atoi(files[i].substr(0, files[i].size() - 8).c_str()));
             if (std::find(m_tiles.begin(), m_tiles.end(), mapID) == m_tiles.end())
             {
                 m_tiles.emplace_back(MapTiles(mapID, new std::set<uint32>));
@@ -131,7 +134,7 @@ namespace MMAP
         getDirContents(files, "vmaps", "*.vmtree");
         for (uint32 i = 0; i < files.size(); ++i)
         {
-            mapID = uint32(atoi(files[i].substr(0,3).c_str()));
+            mapID = uint32(atoi(files[i].substr(0, files[i].find('.')).c_str()));
             if (std::find(m_tiles.begin(), m_tiles.end(), mapID) == m_tiles.end())
             {
                 m_tiles.emplace_back(MapTiles(mapID, new std::set<uint32>));
@@ -148,11 +151,16 @@ namespace MMAP
             mapID = (*itr).m_mapId;
 
             files.clear();
+            std::string const idStr = Trinity::StringFormat("%03u", mapID);
             getDirContents(files, "vmaps", Trinity::StringFormat("%03u*.vmtile", mapID));
             for (uint32 i = 0; i < files.size(); ++i)
             {
-                tileX = uint32(atoi(files[i].substr(7,2).c_str()));
-                tileY = uint32(atoi(files[i].substr(4,2).c_str()));
+                // <id>_<YY>_<XX>.vmtile ; ignorer les maps dont l'ID commence pareil (140 / 1402)
+                std::size_t const sep = files[i].find('_');
+                if (sep == std::string::npos || files[i].substr(0, sep) != idStr)
+                    continue;
+                tileX = uint32(atoi(files[i].substr(sep + 4, 2).c_str()));
+                tileY = uint32(atoi(files[i].substr(sep + 1, 2).c_str()));
                 tileID = StaticMapTree::packTileID(tileY, tileX);
 
                 tiles->insert(tileID);
@@ -163,8 +171,11 @@ namespace MMAP
             getDirContents(files, "maps", Trinity::StringFormat("%03u*", mapID));
             for (uint32 i = 0; i < files.size(); ++i)
             {
-                tileY = uint32(atoi(files[i].substr(3,2).c_str()));
-                tileX = uint32(atoi(files[i].substr(5,2).c_str()));
+                // <id><YY><XX>.map
+                if (files[i].size() != idStr.size() + 8 || files[i].compare(0, idStr.size(), idStr) != 0)
+                    continue;
+                tileY = uint32(atoi(files[i].substr(idStr.size(), 2).c_str()));
+                tileX = uint32(atoi(files[i].substr(idStr.size() + 2, 2).c_str()));
                 tileID = StaticMapTree::packTileID(tileX, tileY);
 
                 if (tiles->insert(tileID).second)
