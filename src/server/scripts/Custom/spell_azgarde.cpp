@@ -6,7 +6,7 @@
  * crée sur la cible soignée le bouclier 88063 "Gardé par la Lumière" (6 s).
  *
  * Les excédents s'additionnent au bouclier restant, plafonné à
- * SHIELD_CAP_PCT % de la vie max de la cible (sinon un petit tic de HoT
+ * SHIELD_CAP_PCT % (ou la valeur du passif) de la vie max de la cible (sinon un petit tic de HoT
  * écraserait un gros bouclier).
  */
 
@@ -20,7 +20,7 @@
 namespace AzGarde
 {
     constexpr uint32 SPELL_SHIELD   = 88063; // Gardé par la Lumière (absorption, 6 s)
-    constexpr int32  SHIELD_CAP_PCT = 50;    // plafond : % de la vie max de la cible
+    constexpr int32  SHIELD_CAP_PCT = 30;    // plafond par défaut (sort 1000112) : % de la vie max de la cible
 }
 
 class spell_custom_garde_lumiere : public AuraScript
@@ -55,7 +55,10 @@ class spell_custom_garde_lumiere : public AuraScript
         if (AuraEffect const* shield = target->GetAuraEffect(AzGarde::SPELL_SHIELD, EFFECT_0, caster->GetGUID()))
             amount += shield->GetAmount();
 
-        int32 cap = int32(target->CountPctFromMaxHealth(AzGarde::SHIELD_CAP_PCT));
+        // Plafond : valeur de l'effet 0 du passif si elle est renseignée (masse Val'anyr Azimov : 20 % légendaire,
+        // 30 % qualité 8), sinon SHIELD_CAP_PCT (sort 1000112, effet à 0)
+        int32 capPct = aurEff->GetAmount() > 0 ? aurEff->GetAmount() : AzGarde::SHIELD_CAP_PCT;
+        int32 cap = int32(target->CountPctFromMaxHealth(capPct));
         if (amount > cap)
             amount = cap;
 
