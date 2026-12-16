@@ -243,6 +243,24 @@ namespace
         ApplyBonuses(player, true);
     }
 
+    // Donne la monnaie puis ajoute au score de compte ce que la monnaie a VRAIMENT rapporté, bonus compris
+    // (potions de puissance, talents, prestige appliqués par AzimovCurrencyGain). Avant, le score ne recevait que la base.
+    void GiveCurrencyAndScore(Player* player, uint32 points)
+    {
+        if (!player || !points)
+            return;
+        uint32 gained = points;
+        if (s_cfg.CurrencyId)
+        {
+            uint32 before = player->GetCurrency(s_cfg.CurrencyId, false);
+            player->ModifyCurrency(s_cfg.CurrencyId, int32(points));
+            uint32 after = player->GetCurrency(s_cfg.CurrencyId, false);
+            if (after > before + points)
+                gained = after - before;   // bonus appliqué ; si la monnaie est plafonnée, le score garde au moins la base
+        }
+        AddScore(player, gained);
+    }
+
     void LoadConfig()
     {
         PowerSettings& c = s_cfg;
@@ -398,9 +416,7 @@ public:
 
         auto reward = [&](Player* member)
         {
-            if (s_cfg.CurrencyId)
-                member->ModifyCurrency(s_cfg.CurrencyId, int32(amount));
-            AddScore(member, amount);
+            GiveCurrencyAndScore(member, amount);
         };
 
         if (Group* group = player->GetGroup())
@@ -430,11 +446,7 @@ public:
         // les quÃªtes donnent aussi la monnaie 900 (comme les monstres), sinon le gain est invisible
         auto reward = [player](uint32 points)
         {
-            if (!points)
-                return;
-            if (s_cfg.CurrencyId)
-                player->ModifyCurrency(s_cfg.CurrencyId, int32(points));
-            AddScore(player, points);
+            GiveCurrencyAndScore(player, points);
         };
 
         QuestStatus status = player->GetQuestStatus(questId);

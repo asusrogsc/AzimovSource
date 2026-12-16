@@ -12388,7 +12388,7 @@ uint32 Unit::GetModelForForm(ShapeshiftForm form, uint32 spellId) const
                             return 892;
                     }
                 }
-                else if (getRace() == RACE_TROLL)
+                else if (getRace() == RACE_TROLL || getRace() == RACE_ZANDALARI_TROLL)
                 {
                     uint8 hairColor = GetByteValue(PLAYER_BYTES, PLAYER_BYTES_OFFSET_HAIR_COLOR_ID);
                     switch (hairColor)
@@ -12535,7 +12535,7 @@ uint32 Unit::GetModelForForm(ShapeshiftForm form, uint32 spellId) const
                             return 2281;
                     }
                 }
-                else if (getRace() == RACE_TROLL)
+                else if (getRace() == RACE_TROLL || getRace() == RACE_ZANDALARI_TROLL)
                 {
                     uint8 hairColor = GetByteValue(PLAYER_BYTES, PLAYER_BYTES_OFFSET_HAIR_COLOR_ID);
                     switch (hairColor)
@@ -12669,11 +12669,11 @@ uint32 Unit::GetModelForForm(ShapeshiftForm form, uint32 spellId) const
             case FORM_FLIGHT_EPIC:
                 if (Player::TeamForRace(getRace()) == ALLIANCE)
                     return (getRace() == RACE_WORGEN ? 37729 : 21243);
-                if (getRace() == RACE_TROLL)
+                if (getRace() == RACE_TROLL || getRace() == RACE_ZANDALARI_TROLL)
                     return 37730;
                 return 21244;
             case FORM_MOONKIN:
-                if (getRace() == RACE_TROLL)
+                if (getRace() == RACE_TROLL || getRace() == RACE_ZANDALARI_TROLL)
                     return 37174;
                 if (getRace() == RACE_WORGEN)
                     return 37173;
@@ -12746,6 +12746,7 @@ uint32 Unit::GetModelForTotem(PlayerTotemType totemType)
             break;
         }
         case RACE_TROLL:
+        case RACE_ZANDALARI_TROLL: // Azimov : totems trolls
         {
             switch (totemType)
             {

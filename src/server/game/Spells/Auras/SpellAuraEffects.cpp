@@ -2126,6 +2126,7 @@ void AuraEffect::HandleAuraTransform(AuraApplication const* aurApp, uint8 mode, 
                                 break;
                             // Troll
                             case RACE_TROLL:
+                            case RACE_ZANDALARI_TROLL:
                                 target->SetDisplayId(target->getGender() == GENDER_FEMALE ? 10134 : 10135);
                                 break;
                             // Tauren
@@ -2186,6 +2187,7 @@ void AuraEffect::HandleAuraTransform(AuraApplication const* aurApp, uint8 mode, 
                                 break;
                             // Troll
                             case RACE_TROLL:
+                            case RACE_ZANDALARI_TROLL:
                                 target->SetDisplayId(target->getGender() == GENDER_MALE ? 25041 : 25052);
                                 break;
                             // Tauren
