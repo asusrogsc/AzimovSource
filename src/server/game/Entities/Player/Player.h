@@ -1792,6 +1792,11 @@ class TC_GAME_API Player : public Unit, public GridObject<Player>
         // Azimov : multiplicateur du score de Raffinage seul, toutes sources (talent « Maître raffineur »)
         float GetAzimovRefiningMult() const { return m_azimovRefiningMult; }
         void SetAzimovRefiningMult(float mult) { m_azimovRefiningMult = mult; }
+        // Azimov : Puissance de l'Aura (azimov_power.cpp) : palier du compte et multiplicateur des points de vie max
+        uint32 GetAzimovAuraTier() const { return m_azimovAuraTier; }
+        void SetAzimovAuraTier(uint32 tier) { m_azimovAuraTier = tier; }
+        float GetAzimovHealthMult() const { return m_azimovHealthMult; }
+        void SetAzimovHealthMult(float mult) { m_azimovHealthMult = mult; }
         void ApplyCustomVersatilityRating(int32 value, bool apply) { m_customVersatilityRating += apply ? value : -value; }
         void ApplyCustomRefiningRating(int32 value, bool apply) { m_customRefiningRating += apply ? value : -value; }
         void UpdateRating(CombatRating cr);
@@ -2739,6 +2744,8 @@ class TC_GAME_API Player : public Unit, public GridObject<Player>
         int32 m_customRefiningRating = 0;
         float m_azimovAllStatsMult = 1.0f;
         float m_azimovRefiningMult = 1.0f;
+        uint32 m_azimovAuraTier = 0;
+        float m_azimovHealthMult = 1.0f;
         // internal common parts for CanStore/StoreItem functions
         InventoryResult CanStoreItem_InSpecificSlot(uint8 bag, uint8 slot, ItemPosCountVec& dest, ItemTemplate const* pProto, uint32& count, bool swap, Item* pSrcItem) const;
         InventoryResult CanStoreItem_InBag(uint8 bag, ItemPosCountVec& dest, ItemTemplate const* pProto, uint32& count, bool merge, bool non_specialized, Item* pSrcItem, uint8 skip_bag, uint8 skip_slot) const;

@@ -27,6 +27,7 @@
 #include "Chat.h"
 #include "CinematicMgr.h"
 #include "Common.h"
+#include "Config.h"
 #include "Creature.h"
 #include "CreatureAI.h"
 #include "DatabaseEnv.h"
@@ -1165,6 +1166,22 @@ void WorldSession::HandleSetDungeonDifficultyOpcode(WorldPacket& recvData)
 
     if (Difficulty(mode) == _player->GetDungeonDifficulty())
         return;
+
+    // Azimov : Tourment réservé au palier 60 de la Puissance de l'Aura (le chef et tout le groupe)
+    if (Difficulty(mode) == DUNGEON_DIFFICULTY_TORMENT)
+    {
+        uint32 needed = uint32(sConfigMgr->GetIntDefault("Azimov.Puissance.Tourment.Palier", 60));
+        bool allowed = _player->GetAzimovAuraTier() >= needed;
+        if (Group* group = _player->GetGroup())
+            for (GroupReference* itr = group->GetFirstMember(); itr != nullptr && allowed; itr = itr->next())
+                if (Player* member = itr->GetSource())
+                    allowed = member->GetAzimovAuraTier() >= needed;
+        if (!allowed)
+        {
+            _player->SendDungeonDifficulty(false);   // le menu revient à la difficulté actuelle
+            return;
+        }
+    }
 
     // cannot reset while in an instance
     Map* map = _player->FindMap();

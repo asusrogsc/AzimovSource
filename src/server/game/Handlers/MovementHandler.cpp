@@ -492,6 +492,16 @@ void WorldSession::HandleMovementOpcode(uint16 opcode, MovementInfo& movementInf
     else if (plrMover && plrMover->GetTransport())                // if we were on a transport, leave
         plrMover->GetTransport()->RemovePassenger(plrMover);
 
+    // Azimov : Piqué de ptérreurodactyle (Troll zandalari) : chute lente après 2 s de chute, retirée à l'atterrissage
+    if (plrMover && plrMover->HasSpell(1002802))
+    {
+        if (opcode == MSG_MOVE_FALL_LAND || opcode == MSG_MOVE_START_SWIM)
+            plrMover->RemoveAurasDueToSpell(1002803);
+        else if (movementInfo.HasMovementFlag(MOVEMENTFLAG_FALLING) && movementInfo.jump.fallTime >= 2000
+            && !plrMover->IsInFlight() && !plrMover->IsMounted() && !plrMover->HasAura(1002803))
+            plrMover->CastSpell(plrMover, 1002803, true);
+    }
+
     // fall damage generation (ignore in flight case that can be triggered also at lags in moment teleportation to another map).
     if (opcode == MSG_MOVE_FALL_LAND && plrMover && !plrMover->IsInFlight())
         plrMover->HandleFall(movementInfo);

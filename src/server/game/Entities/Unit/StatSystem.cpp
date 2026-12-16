@@ -350,6 +350,7 @@ void Player::UpdateMaxHealth()
     value *= GetPctModifierValue(unitMod, BASE_PCT);
     value += GetFlatModifierValue(unitMod, TOTAL_VALUE) + GetHealthBonusFromStamina();
     value *= GetPctModifierValue(unitMod, TOTAL_PCT);
+    value *= m_azimovHealthMult;   // Azimov : Endurance de l'Aura (palier > 60)
 
     float healthPct = GetHealthPct();
     SetMaxHealth(static_cast<uint32>(value));

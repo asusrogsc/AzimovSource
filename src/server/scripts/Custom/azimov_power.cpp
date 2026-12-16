@@ -13,6 +13,11 @@
  *   - de la Polyvalence et du Raffinage (via CustomStats, cumulés avec l'équipement)
  *   - l'aura 1000050 (affichage : 1 charge par % d'XP)
  *
+ * Palier 60 (16/12/2026) : haut fait 10011 + titre 298 « Porteur de l'Aura », difficulté Tourment débloquée
+ * (vérifiée dans cs_instance.cpp et MiscHandler.cpp via Player::GetAzimovAuraTier).
+ * Au-delà de 60 : Endurance de l'Aura = +0,25 % de points de vie max par palier, 10 % au palier 100
+ * (Player::SetAzimovHealthMult, appliqué dans Player::UpdateMaxHealth).
+ *
  * Réglages : worldserver.conf, section "PUISSANCE AZIMOV", puis .reload config
  * Commande MJ : .azimovpower       (score du compte du joueur ciblé ou de soi-même)
  *               .azimovpower ajouter N (ajoute N points, tests)
@@ -20,6 +25,7 @@
 
 #include "ScriptMgr.h"
 #include "Chat.h"
+#include "DBCStores.h"
 #include "Config.h"
 #include "Creature.h"
 #include "CreatureData.h"
@@ -37,6 +43,7 @@
 #include "SpellMgr.h"
 #include "WorldSession.h"
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
@@ -77,6 +84,14 @@ namespace
         uint32 ManastormPerTier     = 5;
 
         bool   AnnounceTierUp       = true;
+
+        // Palier 60 et au-delà
+        uint32 RewardTier           = 60;     // haut fait + titre
+        uint32 RewardAchievement    = 10011;  // 0 = pas de haut fait
+        uint32 RewardTitle          = 298;    // 0 = pas de titre
+        uint32 HealthStartTier      = 60;     // l'Endurance commence après ce palier
+        float  HealthPctPerTier     = 0.25f;  // % de PV max par palier
+        float  HealthMaxPct         = 10.0f;
     };
 
     PowerSettings s_cfg;
@@ -101,6 +116,26 @@ namespace
     uint32 XpPctFor(uint32 tier)      { return std::min(tier * s_cfg.XpPctPerTier, s_cfg.MaxXpPct); }
     int32  VersaFor(uint32 tier)      { return int32(std::min(tier * s_cfg.VersaPerTier, s_cfg.MaxVersa)); }
     int32  RefiningFor(uint32 tier)   { return int32(std::min(tier * s_cfg.RefiningPerTier, s_cfg.MaxRefining)); }
+    float  HealthPctFor(uint32 tier)
+    {
+        if (tier <= s_cfg.HealthStartTier)
+            return 0.0f;
+        return std::min(float(tier - s_cfg.HealthStartTier) * s_cfg.HealthPctPerTier, s_cfg.HealthMaxPct);
+    }
+
+    // "2,5" / "10" : pourcentage lisible en français
+    std::string FormatPct(float pct)
+    {
+        char buf[32];
+        snprintf(buf, sizeof(buf), "%.2f", pct);
+        std::string s(buf);
+        while (!s.empty() && s.back() == '0')
+            s.pop_back();
+        if (!s.empty() && s.back() == '.')
+            s.pop_back();
+        std::replace(s.begin(), s.end(), '.', ',');
+        return s;
+    }
 
     std::string FormatNumber(uint32 value)
     {
@@ -151,6 +186,31 @@ namespace
         snprintf(buffer, sizeof(buffer), "S:%u:%u:%u:%d:%d:%u",
             score, tier, XpPctFor(tier), VersaFor(tier), RefiningFor(tier), s_cfg.ScorePerTier);
         player->WhisperAddon(buffer, ADDON_PREFIX, player);
+
+        // Endurance de l'Aura, en centièmes de % (ligne séparée pour ne pas casser l'analyse de "S:" dans l'addon)
+        snprintf(buffer, sizeof(buffer), "H:%u", uint32(HealthPctFor(tier) * 100.0f + 0.5f));
+        player->WhisperAddon(buffer, ADDON_PREFIX, player);
+    }
+
+    // Palier 60 : haut fait et titre (une seule fois par personnage). Renvoie vrai si le titre vient d'être donné.
+    bool GiveTierRewards(Player* player, uint32 tier)
+    {
+        if (!s_cfg.Enabled || tier < s_cfg.RewardTier)
+            return false;
+
+        if (s_cfg.RewardAchievement)
+            if (AchievementEntry const* achievement = sAchievementStore.LookupEntry(s_cfg.RewardAchievement))
+                if (!player->HasAchieved(achievement->ID))
+                    player->CompletedAchievement(achievement);
+
+        if (s_cfg.RewardTitle)
+            if (CharTitlesEntry const* title = sCharTitlesStore.LookupEntry(s_cfg.RewardTitle))
+                if (!player->HasTitle(title))
+                {
+                    player->SetTitle(title);
+                    return true;
+                }
+        return false;
     }
 
     // Aura d'affichage : 1 charge par % d'XP
@@ -212,14 +272,43 @@ namespace
         if (refining != old.refining)
             player->ApplyCustomRefiningRating(refining - old.refining, true);
 
+        // Endurance de l'Aura (PV max) et palier pour le Tourment
+        player->SetAzimovAuraTier(tier);
+        float healthPct = s_cfg.Enabled ? HealthPctFor(tier) : 0.0f;
+        float healthMult = 1.0f + healthPct / 100.0f;
+        if (std::fabs(player->GetAzimovHealthMult() - healthMult) > 0.00001f)
+        {
+            player->SetAzimovHealthMult(healthMult);
+            player->UpdateMaxHealth();
+        }
+
         RefreshAura(player, XpPctFor(tier));
+
+        bool newTitle = GiveTierRewards(player, tier);
 
         if (announce && s_cfg.AnnounceTierUp && old.initialized && tier > old.tier)
         {
-            ChatHandler(player->GetSession()).PSendSysMessage(
-                "|cff00ff00[Puissance Azimov]|r Nouveau palier ! |cffffd700%s|r points : +%u%% d'XP, +%d Polyvalence, +%d Raffinage.",
-                FormatNumber(score).c_str(), XpPctFor(tier), versa, refining);
+            ChatHandler handler(player->GetSession());
+            if (healthPct > 0.0f)
+                handler.PSendSysMessage(
+                    "|cff00ff00[Puissance Azimov]|r Nouveau palier ! |cffffd700%s|r points : +%u%% d'XP, +%d Polyvalence, +%d Raffinage, +%s%% de points de vie.",
+                    FormatNumber(score).c_str(), XpPctFor(tier), versa, refining, FormatPct(healthPct).c_str());
+            else
+                handler.PSendSysMessage(
+                    "|cff00ff00[Puissance Azimov]|r Nouveau palier ! |cffffd700%s|r points : +%u%% d'XP, +%d Polyvalence, +%d Raffinage.",
+                    FormatNumber(score).c_str(), XpPctFor(tier), versa, refining);
+
+            if (old.tier < s_cfg.RewardTier && tier >= s_cfg.RewardTier)
+                handler.PSendSysMessage(
+                    "|cffff8000[Puissance Azimov]|r Palier %u atteint : la difficulté |cffff4040Tourment|r est débloquée ! "
+                    "Chaque palier suivant ajoute +%s%% de points de vie (jusqu'à %s%%).",
+                    s_cfg.RewardTier, FormatPct(s_cfg.HealthPctPerTier).c_str(), FormatPct(s_cfg.HealthMaxPct).c_str());
         }
+
+        // Titre tout juste gagné : on l'affiche directement
+        if (newTitle)
+            if (CharTitlesEntry const* title = sCharTitlesStore.LookupEntry(s_cfg.RewardTitle))
+                player->SetUInt32Value(PLAYER_CHOSEN_TITLE, title->Mask_ID);
 
         if (versa != old.versa || refining != old.refining)
             CustomStats::SendStatsToClient(player);
@@ -288,6 +377,12 @@ namespace
         c.ManastormBase      = sConfigMgr->GetIntDefault("Azimov.Puissance.Manastorm.Base", 10);
         c.ManastormPerTier   = sConfigMgr->GetIntDefault("Azimov.Puissance.Manastorm.ParPalier", 5);
         c.AnnounceTierUp     = sConfigMgr->GetBoolDefault("Azimov.Puissance.AnnoncePalier", true);
+        c.RewardTier         = sConfigMgr->GetIntDefault("Azimov.Puissance.Recompense.Palier", 60);
+        c.RewardAchievement  = sConfigMgr->GetIntDefault("Azimov.Puissance.Recompense.HautFait", 10011);
+        c.RewardTitle        = sConfigMgr->GetIntDefault("Azimov.Puissance.Recompense.Titre", 298);
+        c.HealthStartTier    = sConfigMgr->GetIntDefault("Azimov.Puissance.Endurance.DebutPalier", 60);
+        c.HealthPctPerTier   = sConfigMgr->GetFloatDefault("Azimov.Puissance.Endurance.ParPalier", 0.25f);
+        c.HealthMaxPct       = sConfigMgr->GetFloatDefault("Azimov.Puissance.Endurance.Max", 10.0f);
 
         TC_LOG_INFO("server.loading", ">> Puissance Azimov : %s, %u points par palier, sort d'aura %u",
             c.Enabled ? "ON" : "OFF", c.ScorePerTier, c.AuraSpell);
@@ -336,7 +431,11 @@ public:
 
         uint32 score = GetScore(player->GetSession()->GetAccountId());
         uint32 tier = TierOf(score);
-        if (tier > 0)
+        if (HealthPctFor(tier) > 0.0f)
+            ChatHandler(player->GetSession()).PSendSysMessage(
+                "|cff00ff00[Puissance Azimov]|r Votre puissance de compte est de |cffffd700%s|r points : +%u%% d'XP, +%d Polyvalence, +%d Raffinage, +%s%% de points de vie.",
+                FormatNumber(score).c_str(), XpPctFor(tier), VersaFor(tier), RefiningFor(tier), FormatPct(HealthPctFor(tier)).c_str());
+        else if (tier > 0)
             ChatHandler(player->GetSession()).PSendSysMessage(
                 "|cff00ff00[Puissance Azimov]|r Votre puissance de compte est de |cffffd700%s|r points : +%u%% d'XP, +%d Polyvalence, +%d Raffinage.",
                 FormatNumber(score).c_str(), XpPctFor(tier), VersaFor(tier), RefiningFor(tier));
@@ -492,8 +591,8 @@ public:
         uint32 accountId = target->GetSession()->GetAccountId();
         uint32 score = GetScore(accountId);
         uint32 tier = TierOf(score);
-        handler->PSendSysMessage("|cffffd700%s|r (compte %u) : %s points, palier %u, +%u%% XP, +%d Polyvalence, +%d Raffinage",
-            target->GetName().c_str(), accountId, FormatNumber(score).c_str(), tier, XpPctFor(tier), VersaFor(tier), RefiningFor(tier));
+        handler->PSendSysMessage("|cffffd700%s|r (compte %u) : %s points, palier %u, +%u%% XP, +%d Polyvalence, +%d Raffinage, +%s%% PV",
+            target->GetName().c_str(), accountId, FormatNumber(score).c_str(), tier, XpPctFor(tier), VersaFor(tier), RefiningFor(tier), FormatPct(HealthPctFor(tier)).c_str());
         return true;
     }
 

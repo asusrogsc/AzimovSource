@@ -24,6 +24,7 @@ EndScriptData */
 
 #include "ScriptMgr.h"
 #include "Chat.h"
+#include "Config.h"
 #include "Group.h"
 #include "GameTime.h"
 #include "InstanceSaveMgr.h"
@@ -352,6 +353,27 @@ public:
         {
             handler->PSendSysMessage("Impossible de changer la difficulte a l'interieur d'une instance.");
             return true;
+        }
+
+        // Azimov : le Tourment se débloque au palier 60 de la Puissance de l'Aura (chef et membres du groupe)
+        if (diff == DUNGEON_DIFFICULTY_TORMENT)
+        {
+            uint32 needed = uint32(sConfigMgr->GetIntDefault("Azimov.Puissance.Tourment.Palier", 60));
+            if (player->GetAzimovAuraTier() < needed)
+            {
+                handler->PSendSysMessage("|cffff4040La difficulte Tourment se debloque au palier %u de la Puissance de l'Aura Azimov (vous etes au palier %u).|r",
+                    needed, player->GetAzimovAuraTier());
+                return true;
+            }
+            if (Group* group = player->GetGroup())
+                for (GroupReference* itr = group->GetFirstMember(); itr != nullptr; itr = itr->next())
+                    if (Player* member = itr->GetSource())
+                        if (member->GetAzimovAuraTier() < needed)
+                        {
+                            handler->PSendSysMessage("|cffff4040%s n'a pas encore debloque le Tourment (palier %u / %u de la Puissance de l'Aura).|r",
+                                member->GetName().c_str(), member->GetAzimovAuraTier(), needed);
+                            return true;
+                        }
         }
 
         if (Group* group = player->GetGroup())
