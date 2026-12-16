@@ -56,6 +56,9 @@ enum Spells : uint32
     SPELL_DOUBLE_JUMP_USED  = 1002504, // marqueur : un seul double saut par saut
 };
 
+// Taille de la forme de démon retail (multiplie la taille du personnage pendant la Métamorphose)
+constexpr float META_SCALE = 1.8f;
+
 enum TalentTabs : uint32
 {
     TALENT_TAB_HAVOC        = 950,
@@ -326,6 +329,10 @@ class spell_azimov_dh_metamorphosis : public SpellScript
                 caster->SetDisplayId(male ? DISPLAY_META_TANK_MALE : DISPLAY_META_TANK_FEMALE);
             else
                 caster->SetDisplayId(male ? DISPLAY_META_MALE : DISPLAY_META_FEMALE);
+
+            // Azimov 16/12 : la forme retail était à peine plus grande qu'un nain -> taille × META_SCALE pendant la forme
+            // (remise à la normale par spell_azimov_dh_metamorphosis_aura quand la transformation se termine)
+            caster->SetObjectScale(caster->GetObjectScale() * META_SCALE);
         }
 
         int32 ms = TalentBonus(caster, TALENT_META_DURATION) + TalentBonus(caster, TALENT_META_DURATION_V);
@@ -341,6 +348,20 @@ class spell_azimov_dh_metamorphosis : public SpellScript
     void Register() override
     {
         AfterCast.Register(&spell_azimov_dh_metamorphosis::HandleAfterCast);
+    }
+};
+
+// 1002012 - Métamorphose (aura) : fin de la transformation -> taille normale
+class spell_azimov_dh_metamorphosis_aura : public AuraScript
+{
+    void HandleRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+    {
+        GetTarget()->RecalculateObjectScale();
+    }
+
+    void Register() override
+    {
+        AfterEffectRemove.Register(&spell_azimov_dh_metamorphosis_aura::HandleRemove, EFFECT_0, SPELL_AURA_TRANSFORM, AURA_EFFECT_HANDLE_REAL);
     }
 };
 
@@ -524,7 +545,7 @@ void AddSC_azimov_demon_hunter()
     RegisterSpellScript(spell_azimov_dh_eye_beam);
     RegisterSpellScript(spell_azimov_dh_vengeful_retreat);
     RegisterSpellScript(spell_azimov_dh_blade_dance);
-    RegisterSpellScript(spell_azimov_dh_metamorphosis);
+    RegisterSpellAndAuraScriptPair(spell_azimov_dh_metamorphosis, spell_azimov_dh_metamorphosis_aura);
     RegisterSpellScript(spell_azimov_dh_soul_cleave);
     RegisterSpellScript(spell_azimov_dh_infernal_strike);
     RegisterSpellScript(spell_azimov_dh_fiery_brand);

@@ -296,6 +296,22 @@ namespace AzimovDoubleJump
 
     std::mutex s_lock;
     std::unordered_map<ObjectGuid, uint32> s_armed;   // joueur -> heure (ms) de l'armement
+    std::unordered_map<ObjectGuid, uint32> s_grounded; // joueur -> dernier retrait forcé du vol (ms), anti-spam
+
+    // Vol légitime (monture volante, sort de vol, véhicule, taxi) : on ne touche à rien
+    bool HasRealFlight(Player* player)
+    {
+        return player->HasAuraType(SPELL_AURA_FLY) || player->HasAuraType(SPELL_AURA_MOD_INCREASE_MOUNTED_FLIGHT_SPEED)
+            || player->GetVehicle() || player->IsInFlight() || player->HasAuraType(SPELL_AURA_CONTROL_VEHICLE);
+    }
+
+    // Retire le vol côté client SANS condition : Player::SetCanFly ne renvoie rien au client quand le drapeau serveur
+    // a déjà été écrasé par le dernier paquet du client (cas qui laissait le chasseur voler indéfiniment).
+    void ForceNoFly(Player* player)
+    {
+        MovementPacketSender::SendMovementFlagChangeToMover(player, MOVEMENTFLAG_CAN_FLY, false);
+        player->Unit::SetCanFly(false);
+    }
 
     bool CanArm(Player* player)
     {
@@ -313,8 +329,8 @@ namespace AzimovDoubleJump
             std::lock_guard<std::mutex> guard(s_lock);
             was = s_armed.erase(player->GetGUID()) > 0;
         }
-        if (was && !player->HasAuraType(SPELL_AURA_FLY) && !player->HasAuraType(SPELL_AURA_MOD_INCREASE_MOUNTED_FLIGHT_SPEED))
-            player->SetCanFly(false);
+        if (was && !HasRealFlight(player))
+            ForceNoFly(player);
     }
 
     void Handle(Player* player, uint16 opcode, MovementInfo const& movementInfo)
@@ -347,10 +363,28 @@ namespace AzimovDoubleJump
         }
 
         if (!armedAt)
+        {
+            // Garde-fou : un chasseur de démons qui vole (ou peut voler) sans raison est remis au sol (une fois par 500 ms)
+            if ((movementInfo.flags & (MOVEMENTFLAG_CAN_FLY | MOVEMENTFLAG_FLYING)) && !HasRealFlight(player))
+            {
+                bool envoyer = false;
+                {
+                    std::lock_guard<std::mutex> guard(s_lock);
+                    uint32& last = s_grounded[player->GetGUID()];
+                    if (!last || now - last > 500)
+                    {
+                        last = now ? now : 1;
+                        envoyer = true;
+                    }
+                }
+                if (envoyer)
+                    ForceNoFly(player);
+            }
             return;
+        }
 
-        // second appui sur Espace : le client se met à voler (CMSG_MOVE_SET_CAN_FLY avec le drapeau de vol) et/ou monte
-        if (opcode == MSG_MOVE_START_ASCEND || (opcode == CMSG_MOVE_SET_CAN_FLY && (movementInfo.flags & MOVEMENTFLAG_FLYING)))
+        // second appui sur Espace : le client se met à voler (drapeau de vol dans n'importe quel paquet) et/ou monte
+        if (opcode == MSG_MOVE_START_ASCEND || (movementInfo.flags & MOVEMENTFLAG_FLYING))
         {
             bool valide = (now - armedAt) <= ARM_DURATION_MS && player->IsAlive() && !player->HasAura(SPELL_DOUBLE_JUMP_USED);
             Disarm(player);
