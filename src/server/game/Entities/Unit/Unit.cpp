@@ -1058,6 +1058,110 @@ namespace
 
         player->CastSpell(player, q8 ? AZ_REMPART_BUFF8 : AZ_REMPART_BUFF5, true);
     }
+
+    // -----------------------------------------------------------------------
+    // Azimov : Griffe et Poing de la fureur en fusion (pugilats légendaires, 17/12/2026)
+    // - Griffe (main droite) « Poings jumeaux » 1002741 / 1002742 : dégâts de la main gauche +X % (effet 0 : 100 / 120),
+    //   et chaque critique de l'attaque automatique de la main gauche déclenche une attaque de la main droite.
+    // - Poing (main gauche) « Fureur de lave » 1002743 / 1002744 : chaque coup de mêlée (attaque blanche ou technique de mêlée)
+    //   donne une charge 1002745 (une par seconde au plus) ; à 10 charges « En fusion » 1002746 (8 s, hâte = effet 0 : 5 / 10 %).
+    //   Pendant En fusion, les coups de mêlée posent « Brûlure de lave » 1002747 (par tick = effet 1 : 8 / 10 % de la PA).
+    // - Ensemble (2 pièces portées : Griffe en main droite + Poing en main gauche) : 15 % de chances par coup de mêlée de lancer
+    //   « Poings de fureur » 1002748 (Feu = 60 % de la PA, 80 % si les deux pièces sont de qualité 8).
+    // -----------------------------------------------------------------------
+    constexpr uint32 AZ_JUMEAUX_LEGENDAIRE = 1002741;
+    constexpr uint32 AZ_JUMEAUX_QUALITE8   = 1002742;
+    constexpr uint32 AZ_LAVE_LEGENDAIRE    = 1002743;
+    constexpr uint32 AZ_LAVE_QUALITE8      = 1002744;
+    constexpr uint32 AZ_LAVE_CHARGE        = 1002745;
+    constexpr uint32 AZ_LAVE_FUSION        = 1002746;
+    constexpr uint32 AZ_LAVE_BRULURE       = 1002747;
+    constexpr uint32 AZ_LAVE_ENSEMBLE      = 1002748;
+    constexpr uint8  AZ_LAVE_MAX           = 10;
+    constexpr int32  AZ_LAVE_ENSEMBLE_CHANCE = 15;
+
+    // Montant de l'effet 0 de Poings jumeaux (0 si le joueur ne l'a pas)
+    int32 AzimovPoingsJumeaux(Unit const* unit)
+    {
+        Player const* player = unit ? unit->ToPlayer() : nullptr;
+        if (!player)
+            return 0;
+        AuraEffect const* effet = player->GetAuraEffect(player->HasAura(AZ_JUMEAUX_QUALITE8) ? AZ_JUMEAUX_QUALITE8 : AZ_JUMEAUX_LEGENDAIRE, EFFECT_0);
+        return effet ? effet->GetAmount() : 0;
+    }
+
+    // Arme équipée dans l'emplacement donné qui porte l'un des deux sorts ? (renvoie 0, 5 ou 8)
+    uint8 AzimovArmeLave(Player* player, uint8 slot, uint32 sort5, uint32 sort8)
+    {
+        Item* item = player->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
+        if (!item || item->IsBroken())
+            return 0;
+        ItemTemplate const* proto = item->GetTemplate();
+        for (uint8 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
+        {
+            if (proto->Effects[i].SpellID == int32(sort8))
+                return 8;
+            if (proto->Effects[i].SpellID == int32(sort5))
+                return 5;
+        }
+        return 0;
+    }
+
+    void AzimovFureurLave(Unit* attacker, Unit* victim, DamageEffectType damagetype, SpellInfo const* spellProto)
+    {
+        if (damagetype != DIRECT_DAMAGE && damagetype != SPELL_DIRECT_DAMAGE)
+            return;
+        if (spellProto && (spellProto->DmgClass != SPELL_DAMAGE_CLASS_MELEE || spellProto->Id == AZ_LAVE_ENSEMBLE || spellProto->Id == AZ_LAVE_BRULURE))
+            return;   // coups de mêlée seulement (attaque blanche ou technique de mêlée)
+        if (!attacker || !victim || attacker == victim || !victim->IsAlive())
+            return;
+
+        Player* player = attacker->ToPlayer();
+        if (!player || !player->IsValidAttackTarget(victim))
+            return;
+
+        // Ensemble (2) : Griffe en main droite + Poing en main gauche
+        uint8 const droite = AzimovArmeLave(player, EQUIPMENT_SLOT_MAINHAND, AZ_JUMEAUX_LEGENDAIRE, AZ_JUMEAUX_QUALITE8);
+        uint8 const gauche = droite ? AzimovArmeLave(player, EQUIPMENT_SLOT_OFFHAND, AZ_LAVE_LEGENDAIRE, AZ_LAVE_QUALITE8) : 0;
+        if (droite && gauche && roll_chance_i(AZ_LAVE_ENSEMBLE_CHANCE))
+        {
+            float const ratio = (droite == 8 && gauche == 8) ? 0.80f : 0.60f;
+            int32 const degats = std::max<int32>(1, int32(player->GetTotalAttackPowerValue(BASE_ATTACK) * ratio));
+            player->CastSpell(victim, AZ_LAVE_ENSEMBLE, CastSpellExtraArgs(true).AddSpellBP0(degats));
+        }
+
+        // Fureur de lave
+        uint32 const passif = player->HasAura(AZ_LAVE_QUALITE8) ? AZ_LAVE_QUALITE8 : AZ_LAVE_LEGENDAIRE;
+        AuraEffect const* hate = player->GetAuraEffect(passif, EFFECT_0);
+        AuraEffect const* brulure = player->GetAuraEffect(passif, EFFECT_1);
+        if (!hate || !brulure)
+            return;
+
+        if (player->HasAura(AZ_LAVE_FUSION))
+        {
+            int32 const parTick = std::max<int32>(1, int32(player->GetTotalAttackPowerValue(BASE_ATTACK) * brulure->GetAmount() / 100.0f));
+            player->CastSpell(victim, AZ_LAVE_BRULURE, CastSpellExtraArgs(true).AddSpellBP0(parTick));
+            return;
+        }
+
+        if (player->GetSpellHistory()->HasCooldown(AZ_LAVE_CHARGE))
+            return;
+        player->GetSpellHistory()->AddCooldown(AZ_LAVE_CHARGE, 0, std::chrono::seconds(1));
+
+        if (Aura* charges = player->GetAura(AZ_LAVE_CHARGE))
+        {
+            if (charges->GetStackAmount() + 1 >= AZ_LAVE_MAX)
+            {
+                player->RemoveAurasDueToSpell(AZ_LAVE_CHARGE);
+                player->CastSpell(player, AZ_LAVE_FUSION, CastSpellExtraArgs(true).AddSpellBP0(hate->GetAmount()));
+                return;
+            }
+            charges->SetStackAmount(charges->GetStackAmount() + 1);
+            charges->RefreshDuration();
+            return;
+        }
+        player->CastSpell(player, AZ_LAVE_CHARGE, true);
+    }
 }
 
 /*static*/ void Unit::DealDamageMods(Unit const* victim, uint32& damage, uint32* absorb)
@@ -1110,6 +1214,8 @@ namespace
     AzimovInstinctPiegeur(attacker, victim, damagetype);
     // Azimov : Rempart du Rêve (bouclier)
     AzimovRempart(attacker, victim, damagetype);
+    // Azimov : Griffe / Poing de la fureur en fusion (Fureur de lave + ensemble)
+    AzimovFureurLave(attacker, victim, damagetype, spellProto);
 
     if (victim->GetTypeId() == TYPEID_PLAYER)
     {
@@ -2442,6 +2548,10 @@ void Unit::AttackerStateUpdate(Unit* victim, WeaponAttackType attType, bool extr
 
             TC_LOG_DEBUG("entities.unit", "AttackerStateUpdate: %s attacked %s for %u dmg, absorbed %u, blocked %u, resisted %u.",
                 GetGUID().ToString().c_str(), victim->GetGUID().ToString().c_str(), damageInfo.Damage, damageInfo.Absorb, damageInfo.Blocked, damageInfo.Resist);
+
+            // Azimov : Poings jumeaux — un critique de la main gauche déclenche une attaque de la main droite
+            if (attType == OFF_ATTACK && damageInfo.HitOutCome == MELEE_HIT_CRIT && victim->IsAlive() && AzimovPoingsJumeaux(this))
+                AttackerStateUpdate(victim, BASE_ATTACK, true);
         }
         else
         {
@@ -8046,6 +8156,11 @@ int32 Unit::MeleeDamageBonusDone(Unit* victim, int32 damage, WeaponAttackType at
     // Azimov : Brassards du chasseur de givre (+X % contre les cibles ralenties)
     if (float proie = AzimovProieBonus(this, victim))
         AddPct(DoneTotalMod, proie);
+
+    // Azimov : Poings jumeaux (main gauche plus réduite de moitié)
+    if (attType == OFF_ATTACK)
+        if (int32 jumeaux = AzimovPoingsJumeaux(this))
+            AddPct(DoneTotalMod, jumeaux);
 
     float damageF = float(damage + DoneFlatBenefit) * DoneTotalMod;
 
