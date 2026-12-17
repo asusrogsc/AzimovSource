@@ -72,6 +72,7 @@ void AddSC_azimov_hot_gardiens();
 void AddSC_azimov_temps_suspendu();
 void AddSC_azimov_boss_azop();
 void AddSC_azimov_boss_gunzou();
+void AddSC_afk_enigmes();
 
 void AddCustomScripts()
 {
@@ -127,4 +128,5 @@ void AddCustomScripts()
 	AddSC_azimov_temps_suspendu();
 	AddSC_azimov_boss_azop();
 	AddSC_azimov_boss_gunzou();
+	AddSC_afk_enigmes();
 }

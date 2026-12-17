@@ -17,6 +17,8 @@
 #include "WorldSession.h"
 #include "Player.h"
 #include "Creature.h"
+#include "Group.h"
+#include "ScriptedCreature.h"
 #include "Map.h"
 #include "Chat.h"
 #include "Random.h"
@@ -203,27 +205,23 @@ private:
 // ============================================================================
 //  Partie 2 : le Gardien des enigmes (questions au hasard, 2 bonnes reponses)
 // ============================================================================
-class npc_gardien_enigmes : public CreatureScript
+struct npc_gardien_enigmes : public ScriptedAI
 {
-public:
-    npc_gardien_enigmes() : CreatureScript("npc_gardien_enigmes") { }
+    npc_gardien_enigmes(Creature* creature) : ScriptedAI(creature) { }
 
-    bool OnGossipHello(Player* player, Creature* creature) override
+    bool GossipHello(Player* player) override
     {
         RiddleState& rs = g_riddle[player->GetSession()->GetAccountId()];
-        for (uint8 i = 0; i < QUESTION_COUNT; ++i)
-            rs.order[i] = i;
-        Shuffle(rs.order, QUESTION_COUNT);
-        rs.pos = 0;
-        rs.good = 0;
+        Restart(rs);
 
         ChatHandler(player->GetSession()).SendSysMessage("Gardien des enigmes : reponds juste a 2 questions pour repartir.");
-        ShowStep(player, creature, rs);
+        ShowStep(player, rs);
         return true;
     }
 
-    bool OnGossipSelect(Player* player, Creature* creature, uint32 /*sender*/, uint32 action) override
+    bool GossipSelect(Player* player, uint32 /*menuId*/, uint32 gossipListId) override
     {
+        uint32 const action = player->PlayerTalkClass->GetGossipOptionAction(gossipListId);
         ClearGossipMenuFor(player);
 
         auto it = g_riddle.find(player->GetSession()->GetAccountId());
@@ -238,18 +236,14 @@ public:
         {
             CloseGossipMenuFor(player);
             if (rs.good >= GOOD_NEEDED)
-                LeaveRoom(player, creature);
+                LeaveRoom(player);
             return true;
         }
 
         if (action == ACTION_RESTART)
         {
-            for (uint8 i = 0; i < QUESTION_COUNT; ++i)
-                rs.order[i] = i;
-            Shuffle(rs.order, QUESTION_COUNT);
-            rs.pos = 0;
-            rs.good = 0;
-            ShowStep(player, creature, rs);
+            Restart(rs);
+            ShowStep(player, rs);
             return true;
         }
 
@@ -270,26 +264,35 @@ public:
             ++rs.pos;
         }
 
-        ShowStep(player, creature, rs);
+        ShowStep(player, rs);
         return true;
     }
 
 private:
-    static void ShowStep(Player* player, Creature* creature, RiddleState& rs)
+    static void Restart(RiddleState& rs)
+    {
+        for (uint8 i = 0; i < QUESTION_COUNT; ++i)
+            rs.order[i] = i;
+        Shuffle(rs.order, QUESTION_COUNT);
+        rs.pos = 0;
+        rs.good = 0;
+    }
+
+    void ShowStep(Player* player, RiddleState& rs)
     {
         ClearGossipMenuFor(player);
 
         if (rs.good >= GOOD_NEEDED)
         {
             AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Quitter cette salle", GOSSIP_SENDER_MAIN, ACTION_EXIT);
-            SendGossipMenuFor(player, NPC_TEXT_WIN, creature->GetGUID());
+            SendGossipMenuFor(player, NPC_TEXT_WIN, me->GetGUID());
             return;
         }
 
         if (rs.pos >= QUESTION_COUNT)
         {
             AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Recommencer", GOSSIP_SENDER_MAIN, ACTION_RESTART);
-            SendGossipMenuFor(player, NPC_TEXT_FAIL, creature->GetGUID());
+            SendGossipMenuFor(player, NPC_TEXT_FAIL, me->GetGUID());
             return;
         }
 
@@ -300,10 +303,10 @@ private:
         for (uint8 k = 0; k < 3; ++k)
             AddGossipItemFor(player, GOSSIP_ICON_CHAT, QUESTIONS[qi].answers[rs.perm[k]], GOSSIP_SENDER_MAIN, ACTION_ANSWER + k);
 
-        SendGossipMenuFor(player, NPC_TEXT_QUESTION + qi, creature->GetGUID());
+        SendGossipMenuFor(player, NPC_TEXT_QUESTION + qi, me->GetGUID());
     }
 
-    static void LeaveRoom(Player* player, Creature* creature)
+    void LeaveRoom(Player* player)
     {
         uint32 const acc = player->GetSession()->GetAccountId();
         auto it = g_afk.find(acc);
@@ -318,7 +321,7 @@ private:
         else
         {
             // position d'origine inconnue : pierre de foyer
-            creature->CastSpell(player, SPELL_HEARTHSTONE, true);
+            me->CastSpell(player, SPELL_HEARTHSTONE, true);
         }
 
         g_riddle.erase(acc);
@@ -328,5 +331,5 @@ private:
 void AddSC_afk_enigmes()
 {
     new afk_enigmes_world();
-    new npc_gardien_enigmes();
+    RegisterCreatureAI(npc_gardien_enigmes);
 }
