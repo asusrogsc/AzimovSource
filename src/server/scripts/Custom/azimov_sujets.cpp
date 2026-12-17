@@ -47,8 +47,10 @@
 #include "TemporarySummon.h"
 #include "ThreatManager.h"
 #include "Timer.h"
+#include "Util.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -136,6 +138,30 @@ namespace
         if (!role)
             return 1.0f;
         return float(std::max(0, sConfigMgr->GetIntDefault(std::string("Azimov.Sujets.") + role + "." + setting, 100))) / 100.0f;
+    }
+
+    // Donjons customs Azimov (Azimov.DonjonsAzimov = liste de maps séparées par des virgules, 1402 par défaut ;
+    // même clé que le butin du monde)
+    bool IsAzimovDungeon(uint32 mapId)
+    {
+        std::string const list = sConfigMgr->GetStringDefault("Azimov.DonjonsAzimov", "1402");
+        for (std::string_view token : Trinity::Tokenize(list, ',', false))
+        {
+            std::string const value(token);
+            if (std::strtoul(value.c_str(), nullptr, 10) == mapId)
+                return true;
+        }
+        return false;
+    }
+
+    // Tank sujet dans un donjon custom : dégâts subis × Azimov.Sujets.Tank.DegatsSubisDonjonsAzimov (80 % par défaut)
+    float CustomDungeonTankPct(Unit const* target)
+    {
+        if (!target || target->GetTypeId() != TYPEID_UNIT || target->GetEntry() != NPC_SUJET_TANK)
+            return 1.0f;
+        if (!IsAzimovDungeon(target->GetMapId()))
+            return 1.0f;
+        return float(std::max(0, sConfigMgr->GetIntDefault("Azimov.Sujets.Tank.DegatsSubisDonjonsAzimov", 80))) / 100.0f;
     }
 
     bool Enabled()
@@ -1116,6 +1142,7 @@ public:
 };
 
 // Dégâts infligés / subis par rôle (Azimov.Sujets.<Role>.Degats / .DegatsSubis)
+// + tank sujet dans les donjons customs (Azimov.Sujets.Tank.DegatsSubisDonjonsAzimov)
 class azimov_sujets_damage : public UnitScript
 {
 public:
@@ -1123,7 +1150,7 @@ public:
 
     static float Factor(Unit* target, Unit* attacker)
     {
-        return RolePct(attacker, "Degats") * RolePct(target, "DegatsSubis");
+        return RolePct(attacker, "Degats") * RolePct(target, "DegatsSubis") * CustomDungeonTankPct(target);
     }
 
     void ModifyMeleeDamage(Unit* target, Unit* attacker, uint32& damage) override

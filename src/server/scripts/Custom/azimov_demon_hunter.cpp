@@ -531,6 +531,21 @@ public:
     {
         LearnClassSpells(player);
     }
+
+    // Double saut à la barre d'espace : en l'air, le client 4.3.4 n'envoie aucun paquet de mouvement quand on appuie sur Espace.
+    // L'addon AzimovQuality (AzimovClasses.lua) s'accroche à JumpOrAscendStart (la touche Sauter) et, si le personnage est en chute,
+    // envoie « AZDJ_S » (préfixe AZDJ, chuchotement à soi-même) : le serveur lance alors le Double saut.
+    void OnChat(Player* player, uint32 /*type*/, uint32 lang, std::string& msg, Player* receiver) override
+    {
+        if (lang != LANG_ADDON || receiver != player || msg != "AZDJ_S")
+            return;
+        if (player->getClass() != CLASS_DEMON_HUNTER || !player->IsAlive() || !player->HasSpell(SPELL_DOUBLE_JUMP))
+            return;
+        if (!player->IsFalling() || player->HasAura(SPELL_DOUBLE_JUMP_USED) || player->IsMounted() || player->IsInWater()
+            || player->IsFlying() || player->GetVehicle() || player->IsInFlight() || player->HasUnitState(UNIT_STATE_ROOT | UNIT_STATE_STUNNED))
+            return;
+        player->CastSpell(player, SPELL_DOUBLE_JUMP, true);
+    }
 };
 }
 

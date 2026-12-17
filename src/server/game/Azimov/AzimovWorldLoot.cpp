@@ -9,6 +9,8 @@
  *   Azimov.WorldLoot.Chance.Niveau85 = -1  (chance des versions de niveau 85 ; absent ou -1 = Azimov.WorldLoot.Chance)
  *   Azimov.WorldLoot.Exclure = "48629"  (entrées de créatures sans butin du monde, séparées par des virgules ;
  *                                        défaut 48629 = Fantassins de Schnottz, Uldum, quête « Le feu du ciel »)
+ *   Azimov.DonjonsAzimov = "1402"     (maps des donjons customs Azimov, séparées par des virgules)
+ *   Azimov.WorldLoot.DonjonsAzimov.Multiplicateur = 3   (chance finale multipliée dans ces donjons, 1 = normal)
  * Priorité : colonne chance de la table > Chance.Qualite<N> > Chance.Avant85 / Chance.Niveau85 > Chance.
  * La colonne chance de la table remplace cette valeur pour un légendaire si elle est > 0 (0 = valeur du .conf).
  * Lu à chaque monstre : « .reload config » suffit après un changement du .conf.
@@ -37,6 +39,7 @@
 #include "Player.h"
 #include "Random.h"
 #include "Util.h"
+#include <algorithm>
 #include <cstdlib>
 #include <map>
 #include <mutex>
@@ -119,6 +122,19 @@ static bool IsExcludedFromWorldLoot(uint32 entry)
     return false;
 }
 
+// Azimov : donjons customs (chance de butin du monde multipliée)
+static bool IsAzimovDungeon(uint32 mapId)
+{
+    std::string const list = sConfigMgr->GetStringDefault("Azimov.DonjonsAzimov", "1402");
+    for (std::string_view token : Trinity::Tokenize(list, ',', false))
+    {
+        std::string const value(token);
+        if (std::strtoul(value.c_str(), nullptr, 10) == mapId)
+            return true;
+    }
+    return false;
+}
+
 void AzimovWorldLoot::OnLootGenerated(Creature* creature, Player* looter)
 {
     if (!creature || !looter || !sConfigMgr->GetBoolDefault("Azimov.WorldLoot.Enable", true))
@@ -175,6 +191,8 @@ void AzimovWorldLoot::OnLootGenerated(Creature* creature, Player* looter)
             float const levelChance = sConfigMgr->GetFloatDefault(target.second->minLevel >= 85 ? "Azimov.WorldLoot.Chance.Niveau85" : "Azimov.WorldLoot.Chance.Avant85", -1.0f);
             chance = qualityChance >= 0.0f ? qualityChance : (levelChance >= 0.0f ? levelChance : confChance);
         }
+        if (chance > 0.0f && IsAzimovDungeon(creature->GetMapId()))
+            chance = std::min(100.0f, chance * std::max(0.0f, sConfigMgr->GetFloatDefault("Azimov.WorldLoot.DonjonsAzimov.Multiplicateur", 3.0f)));
         if (chance <= 0.0f || !roll_chance_f(chance))
             continue;
 
