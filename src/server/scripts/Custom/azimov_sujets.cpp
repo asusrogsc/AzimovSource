@@ -21,6 +21,7 @@
  *     Azimov.Sujets.<Role>.Vie         : points de vie
  *     Azimov.Sujets.<Role>.Degats      : tous les dégâts infligés (mêlée, sorts, effets périodiques)
  *     Azimov.Sujets.<Role>.DegatsSubis : dégâts reçus
+ *   Azimov.Sujets.Menace (150) : le tank sujet garde au moins ce % de la plus forte menace des autres membres
  *   Azimov.Sujets.Skada (0) : essai, sujets « créés par » le joueur pour apparaître dans Skada / Recount
  */
 
@@ -94,7 +95,10 @@ namespace
         SPELL_REZ       = 2006,   // Résurrection (le joueur reçoit la demande habituelle)
         SPELL_RENEW     = 139,    // Rénovation (soin sur la durée, montant par tick imposé ; script du prêtre ignoré pour un PNJ)
         SPELL_PW_SHIELD = 17,     // Mot de pouvoir : Bouclier (absorption imposée ; pose Âme affaiblie 6788 via le script du prêtre)
-        SPELL_WEAKENED_SOUL = 6788
+        SPELL_WEAKENED_SOUL = 6788,
+        SPELL_RIGHTEOUS_FURY = 25780, // Fureur vertueuse (buff permanent du tank sujet, comme le paladin)
+        SPELL_TAUNT          = 355,   // Provocation (tank : monstre qui frappe un autre membre, toutes les 8 s)
+        SPELL_CHALLENGING_SHOUT = 1161 // Cri de défi (tank : 2 monstres ou plus à 10 m sur d'autres membres, toutes les 30 s)
     };
 
     struct AzSujetGroup
@@ -679,20 +683,64 @@ struct npc_azimov_sujet : public ScriptedAI
                     c->SetLootRecipient(owner);
     }
 
-    // Le tank attire sur lui tout ce qui frappe le groupe
+    // Le tank garde la menace : tout monstre qui frappe un membre du groupe (le tank compris) lui donne
+    // au moins Azimov.Sujets.Menace % (150 par défaut) de la plus forte menace des autres membres, + une menace de base.
+    // Un monstre ne change de cible qu'au-delà de 110 % (mêlée) / 130 % (distance) : avec 150 %, il ne quitte plus le tank.
+    // Avant, seuls les monstres sur un AUTRE membre étaient repris : ceux déjà sur le tank repartaient sur le joueur dès
+    // que ses dégâts dépassaient les 110 %, puis revenaient une demi-seconde plus tard (va-et-vient).
     void TauntAll(std::vector<Unit*> const& party)
     {
+        float const pct = std::max(110, sConfigMgr->GetIntDefault("Azimov.Sujets.Menace", 150)) / 100.0f;
+        float const base = float(me->getLevel()) * 100.0f;
+
+        std::vector<Unit*> enemies;
         for (Unit* member : party)
-        {
-            if (member == me)
-                continue;
             for (Unit* attacker : member->getAttackers())
-                if (CanFight(attacker) && attacker->GetVictim() != me && attacker->CanHaveThreatList())
-                {
-                    attacker->GetThreatManager().AddThreat(me, 0.0f, nullptr, true, true);
-                    attacker->GetThreatManager().MatchUnitThreatToHighestThreat(me);
-                    attacker->GetThreatManager().AddThreat(me, 5000.0f, nullptr, true, true);
-                }
+                if (CanFight(attacker) && attacker->CanHaveThreatList()
+                    && std::find(enemies.begin(), enemies.end(), attacker) == enemies.end())
+                    enemies.push_back(attacker);
+
+        uint32 farFromMe = 0;   // monstres proches qui frappent un autre membre (pour le Cri de défi)
+        Unit* tauntTarget = nullptr;
+        for (Unit* enemy : enemies)
+        {
+            ThreatManager& mgr = enemy->GetThreatManager();
+            if (!mgr.IsThreatenedBy(me))
+                mgr.AddThreat(me, 0.0f, nullptr, true, true);
+
+            float highestOther = 0.0f;
+            for (ThreatReference const* ref : mgr.GetUnsortedThreatList())
+                if (ref->GetVictim() != me)
+                    highestOther = std::max(highestOther, ref->GetThreat());
+
+            float wanted = highestOther * pct + base;
+            float mine = mgr.GetThreat(me);
+            if (mine < wanted)
+                mgr.AddThreat(me, wanted - mine, nullptr, true, true);
+
+            if (enemy->GetVictim() != me)
+            {
+                if (me->IsWithinDistInMap(enemy, 10.0f))
+                    ++farFromMe;
+                if (!tauntTarget && me->IsWithinDistInMap(enemy, 30.0f) && me->IsWithinLOSInMap(enemy))
+                    tauntTarget = enemy;
+            }
+        }
+
+        // Sorts d'aggro (visibles en jeu) : Cri de défi sur un groupe, sinon Provocation sur un monstre isolé
+        _tauntCd = _tauntCd > 500 ? _tauntCd - 500 : 0;
+        _shoutCd = _shoutCd > 500 ? _shoutCd - 500 : 0;
+        if (me->HasUnitState(UNIT_STATE_CASTING))
+            return;
+        if (farFromMe >= 2 && !_shoutCd)
+        {
+            me->CastSpell(me, SPELL_CHALLENGING_SHOUT, true);
+            _shoutCd = 30000;
+        }
+        else if (tauntTarget && !_tauntCd)
+        {
+            me->CastSpell(tauntTarget, SPELL_TAUNT, true);
+            _tauntCd = 8000;
         }
     }
 
@@ -871,6 +919,10 @@ struct npc_azimov_sujet : public ScriptedAI
 
         RegenMana(owner, enemy != nullptr);
 
+        // Tank : Fureur vertueuse en permanence (remise si elle a été dissipée ou perdue à la mort)
+        if (IsTank() && !me->HasAura(SPELL_RIGHTEOUS_FURY))
+            me->CastSpell(me, SPELL_RIGHTEOUS_FURY, true);
+
         if (!enemy)
         {
             if (!_drinking)
@@ -972,6 +1024,8 @@ private:
     uint32 _statusTimer;
     uint32 _lastShield = 0;
     uint32 _lastRenew = 0;
+    uint32 _tauntCd = 0;   // Provocation (ms)
+    uint32 _shoutCd = 0;   // Cri de défi (ms)
 };
 
 class azimov_sujets_player : public PlayerScript
