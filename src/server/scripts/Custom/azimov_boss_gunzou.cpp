@@ -71,13 +71,13 @@ namespace AzGunzou
     constexpr int32  DEGATS_ORBE[3]        = {  70000,  100000,  160000 };
     constexpr int32  DEGATS_PUITS[3]       = {  25000,   35000,   60000 };   // par seconde au centre
     constexpr uint32 PV_FUT[3]             = { 600000, 1200000, 2500000 };
-    constexpr uint32 DELAI_FUT[3]          = {  12000,   10000,    8000 };
-    constexpr uint32 RECHARGE_FUT[3]       = {  35000,   30000,   25000 };
-    constexpr uint32 PV_SABLIER[3]         = { 300000,  600000, 1200000 };
+    constexpr uint32 DELAI_FUT[3]          = {  10000,    8000,    7000 };   // 17/12 : il boit plus vite
+    constexpr uint32 RECHARGE_FUT[3]       = {  25000,   22000,   18000 };   // 17/12 : fûts plus fréquents
+    constexpr uint32 PV_SABLIER[3]         = { 450000,  900000, 1800000 };   // 17/12 : x1,5
     constexpr uint8  NB_SABLIERS[3]        = {      2,       3,       4 };
     constexpr uint32 RECHARGE_ORBE[3]      = {  15000,   13000,   11000 };
 
-    constexpr float  BONUS_IVRESSE   = 0.10f;   // dégâts par couche
+    constexpr float  BONUS_IVRESSE   = 0.15f;   // dégâts par couche (17/12 : 10 % -> 15 %)
     constexpr float  GROSSIT_IVRESSE = 0.04f;   // taille par couche
     constexpr uint8  IVRESSE_MAX     = 10;
     constexpr int32  SOIN_SABLIER_PCT = 3;
@@ -328,7 +328,7 @@ namespace AzGunzou
                         if (Unit* cible = JoueurAuHasard())
                             me->CastSpell(cible, SPELL_TONNEAU, CastSpellExtraArgs(TRIGGERED_FULL_MASK)
                                 .AddSpellMod(SPELLVALUE_BASE_POINT1, DEGATS_TONNEAU[m]));
-                        _events.ScheduleEvent(EV_TONNEAU, 14000);
+                        _events.ScheduleEvent(EV_TONNEAU, 10000);   // 17/12 : 14 s -> 10 s
                         break;
                     case EV_FUT:
                         InvoquerFut();
@@ -349,7 +349,7 @@ namespace AzGunzou
                                 Talk(TEXTE_CHARGE, cible);
                                 me->GetMotionMaster()->MoveCharge(cible->GetPositionX(), cible->GetPositionY(), cible->GetPositionZ(), 30.0f, POINT_CHARGE);
                             }
-                        _events.ScheduleEvent(EV_CHARGE, 20000);
+                        _events.ScheduleEvent(EV_CHARGE, 14000);   // 17/12 : 20 s -> 14 s
                         break;
                     case EV_SABLIERS:
                         InvoquerSabliers();
