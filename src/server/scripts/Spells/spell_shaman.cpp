@@ -409,7 +409,7 @@ class spell_sha_fire_nova : public SpellScript
     void HandleDummy(SpellEffIndex /*effIndex*/)
     {
         if (Unit* caster = GetCaster())
-             caster->CastSpell(GetHitUnit(), SPELL_SHAMAN_FIRE_NOVA_DAMAGE);
+             caster->CastSpell(GetHitUnit(), SPELL_SHAMAN_FIRE_NOVA_DAMAGE, true); // Azimov : déclenché, sinon refusé (« sort déjà en cours » pendant Nova de feu)
     }
 
     void Register() override
@@ -973,7 +973,7 @@ class spell_sha_thunderstorm : public SpellScript
             return;
         }
 
-        caster->CastSpell(GetHitUnit(), SPELL_SHAMAN_THUNDERSTORM_SLOW);
+        caster->CastSpell(GetHitUnit(), SPELL_SHAMAN_THUNDERSTORM_SLOW, true); // Azimov : déclenché, même problème que Nova de feu
     }
 
     void Register() override
@@ -1705,6 +1705,11 @@ class spell_sha_lightning_shield : public AuraScript
     }
 };
 
+// 3606 - Searing Bolt (Totem incendiaire)
+// Azimov : Flammes incendiaires (77655 / 77656 / 77657). L'ancien code ne passait aucun montant
+// au DoT 77661 (dégâts = valeur du DBC, quasi nulle) et dépendait de l'icône du talent.
+// Maintenant : talent cherché par ses IDs, DoT = dégâts d'impact de l'Éclair incendiaire
+// répartis sur la durée, chaque charge ajoute ses propres dégâts (5 charges max).
 class spell_sha_searing_bolt : public SpellScript
 {
     bool Validate(SpellInfo const* /*spellInfo*/) override
@@ -1712,16 +1717,73 @@ class spell_sha_searing_bolt : public SpellScript
         return ValidateSpellInfo({ SPELL_SHAMAN_SEARING_FLAMES_DAMAGE });
     }
 
+    static AuraEffect const* GetSearingFlamesTalent(Unit* owner, int32& chance)
+    {
+        static uint32 const talentIds[3] = { 77657, 77656, 77655 };
+        static int32 const talentChances[3] = { 100, 66, 33 };
+        for (uint8 i = 0; i < 3; ++i)
+        {
+            if (AuraEffect const* eff = owner->GetAuraEffect(talentIds[i], EFFECT_0))
+            {
+                chance = eff->GetAmount() > 0 ? eff->GetAmount() : talentChances[i];
+                return eff;
+            }
+        }
+
+        // secours : ancienne détection par l'icône
+        if (AuraEffect const* eff = owner->GetDummyAuraEffect(SPELLFAMILY_SHAMAN, SHAMAN_ICON_ID_SEARING_FLAMES, EFFECT_0))
+        {
+            chance = eff->GetAmount();
+            return eff;
+        }
+        return nullptr;
+    }
+
     void HandleSearingFlames(SpellEffIndex /*effIndex*/)
     {
         Unit* caster = GetCaster();
-        if (!caster)
+        Unit* target = GetHitUnit();
+        if (!caster || !target)
             return;
 
-        if (Unit* owner = caster->GetOwner())
-            if (AuraEffect const* effect = owner->GetDummyAuraEffect(SPELLFAMILY_SHAMAN, SHAMAN_ICON_ID_SEARING_FLAMES, EFFECT_0))
-                if (roll_chance_i(effect->GetAmount()))
-                    owner->CastSpell(GetHitUnit(), SPELL_SHAMAN_SEARING_FLAMES_DAMAGE, effect);
+        Unit* owner = caster->GetOwner();
+        if (!owner)
+            return;
+
+        int32 chance = 0;
+        AuraEffect const* talent = GetSearingFlamesTalent(owner, chance);
+        if (!talent || !roll_chance_i(chance))
+            return;
+
+        int32 hitDamage = GetHitDamage();
+        if (hitDamage <= 0)
+            return;
+
+        SpellInfo const* dotInfo = sSpellMgr->AssertSpellInfo(SPELL_SHAMAN_SEARING_FLAMES_DAMAGE);
+        int32 ticks = 5;
+        if (dotInfo->Effects[EFFECT_0].Amplitude > 0.f && dotInfo->GetMaxDuration() > 0)
+            ticks = std::max(1, int32(dotInfo->GetMaxDuration() / dotInfo->Effects[EFFECT_0].Amplitude));
+        int32 perTick = std::max(1, hitDamage / ticks);
+        uint8 maxStacks = dotInfo->StackAmount ? uint8(dotInfo->StackAmount) : 5;
+
+        int32 previous = 0;
+        uint8 previousStacks = 0;
+        if (AuraEffect* old = target->GetAuraEffect(SPELL_SHAMAN_SEARING_FLAMES_DAMAGE, EFFECT_0, owner->GetGUID()))
+        {
+            previous = old->GetAmount();
+            previousStacks = old->GetBase()->GetStackAmount();
+        }
+
+        owner->CastSpell(target, SPELL_SHAMAN_SEARING_FLAMES_DAMAGE, CastSpellExtraArgs(talent).AddSpellBP0(perTick));
+
+        if (AuraEffect* dot = target->GetAuraEffect(SPELL_SHAMAN_SEARING_FLAMES_DAMAGE, EFFECT_0, owner->GetGUID()))
+        {
+            int32 total = previous + perTick;
+            if (previousStacks >= maxStacks)               // déjà au maximum : la plus vieille charge est remplacée
+                total = previous - previous / previousStacks + perTick;
+            dot->ChangeAmount(total);
+            dot->SetCanBeRecalculated(false);
+        }
     }
 
     void Register() override
