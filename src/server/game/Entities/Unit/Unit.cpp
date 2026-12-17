@@ -1162,6 +1162,56 @@ namespace
         }
         player->CastSpell(player, AZ_LAVE_CHARGE, true);
     }
+
+    // -----------------------------------------------------------------------
+    // Azimov : Lame avide du Nexus, « Soif cristalline » (passifs 1002749 = légendaire, 1002750 = qualité 8 ; 17/12/2026)
+    // Chaque coup (pas les dégâts périodiques) donne une charge de 1002751 (10 max, 3 s, renouvelée à chaque coup).
+    // Vol de vie sur tous les dégâts infligés = charges × effet 0 (centièmes de %) : 50 -> 0,5 % par charge (5 % à 10), 70 -> 7 %.
+    // -----------------------------------------------------------------------
+    constexpr uint32 AZ_SOIF_LEGENDAIRE = 1002749;
+    constexpr uint32 AZ_SOIF_QUALITE8   = 1002750;
+    constexpr uint32 AZ_SOIF_CHARGE     = 1002751;
+    constexpr uint8  AZ_SOIF_MAX        = 10;
+
+    void AzimovSoifCristalline(Unit* attacker, Unit* victim, uint32 damage, DamageEffectType damagetype)
+    {
+        if (!damage || damagetype == NODAMAGE || damagetype == SELF_DAMAGE)
+            return;
+        if (!attacker || !victim || attacker == victim || !attacker->IsAlive())
+            return;
+
+        Player* player = attacker->ToPlayer();
+        if (!player)
+            return;
+
+        AuraEffect const* parCharge = player->GetAuraEffect(player->HasAura(AZ_SOIF_QUALITE8) ? AZ_SOIF_QUALITE8 : AZ_SOIF_LEGENDAIRE, EFFECT_0);
+        if (!parCharge)
+            return;
+
+        Aura* charges = player->GetAura(AZ_SOIF_CHARGE);
+        if (damagetype != DOT)
+        {
+            if (charges)
+            {
+                if (charges->GetStackAmount() < AZ_SOIF_MAX)
+                    charges->SetStackAmount(charges->GetStackAmount() + 1);
+                charges->RefreshDuration();
+            }
+            else
+            {
+                player->CastSpell(player, AZ_SOIF_CHARGE, true);
+                charges = player->GetAura(AZ_SOIF_CHARGE);
+            }
+        }
+        if (!charges)
+            return;
+
+        uint32 const soin = uint32(uint64(damage) * charges->GetStackAmount() * uint32(std::max(0, parCharge->GetAmount())) / 10000);
+        if (!soin || player->GetHealth() >= player->GetMaxHealth())
+            return;
+        HealInfo healInfo(player, player, soin, charges->GetSpellInfo(), charges->GetSpellInfo()->GetSchoolMask());
+        player->HealBySpell(healInfo);
+    }
 }
 
 /*static*/ void Unit::DealDamageMods(Unit const* victim, uint32& damage, uint32* absorb)
@@ -1216,6 +1266,8 @@ namespace
     AzimovRempart(attacker, victim, damagetype);
     // Azimov : Griffe / Poing de la fureur en fusion (Fureur de lave + ensemble)
     AzimovFureurLave(attacker, victim, damagetype, spellProto);
+    // Azimov : Lame avide du Nexus (Soif cristalline)
+    AzimovSoifCristalline(attacker, victim, damage, damagetype);
 
     if (victim->GetTypeId() == TYPEID_PLAYER)
     {
