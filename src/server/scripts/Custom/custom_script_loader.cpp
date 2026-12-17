@@ -71,6 +71,7 @@ void AddSC_azimov_aura_vampirique();
 void AddSC_azimov_hot_gardiens();
 void AddSC_azimov_temps_suspendu();
 void AddSC_azimov_boss_azop();
+void AddSC_azimov_boss_gunzou();
 
 void AddCustomScripts()
 {
@@ -125,4 +126,5 @@ void AddCustomScripts()
 	AddSC_azimov_hot_gardiens();
 	AddSC_azimov_temps_suspendu();
 	AddSC_azimov_boss_azop();
+	AddSC_azimov_boss_gunzou();
 }

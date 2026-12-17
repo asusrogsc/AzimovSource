@@ -20,6 +20,9 @@
 namespace AzGarde
 {
     constexpr uint32 SPELL_SHIELD   = 88063; // Gardé par la Lumière (absorption, 6 s)
+    constexpr uint32 SPELL_SHIELD_VALANYR = 64413; // Protection des anciens rois (bouclier doré visible de la Val'anyr d'Ulduar)
+    constexpr uint32 SPELL_GARDE_LUMIERE  = 1000112; // passif d'origine : garde le bouclier 88063
+    constexpr int32  SHIELD_DURATION_MS   = 6000;
     constexpr int32  SHIELD_CAP_PCT = 30;    // plafond par défaut (sort 1000112) : % de la vie max de la cible
 }
 
@@ -32,7 +35,7 @@ class spell_custom_garde_lumiere : public AuraScript
             return false;
 
         // pas de proc sur le bouclier lui-même ni sur des soins sans excédent
-        if (healInfo->GetSpellInfo() && healInfo->GetSpellInfo()->Id == AzGarde::SPELL_SHIELD)
+        if (healInfo->GetSpellInfo() && (healInfo->GetSpellInfo()->Id == AzGarde::SPELL_SHIELD || healInfo->GetSpellInfo()->Id == AzGarde::SPELL_SHIELD_VALANYR))
             return false;
 
         return healInfo->GetHeal() > healInfo->GetEffectiveHeal();
@@ -51,8 +54,11 @@ class spell_custom_garde_lumiere : public AuraScript
         Unit* caster = GetTarget();
         int32 amount = overheal;
 
+        // Masse Val'anyr Azimov (1002739 / 1002740) : bouclier de la vraie Val'anyr, avec son effet visuel doré sur la cible
+        uint32 const shieldId = GetId() == AzGarde::SPELL_GARDE_LUMIERE ? AzGarde::SPELL_SHIELD : AzGarde::SPELL_SHIELD_VALANYR;
+
         // On additionne au bouclier encore actif posé par ce joueur
-        if (AuraEffect const* shield = target->GetAuraEffect(AzGarde::SPELL_SHIELD, EFFECT_0, caster->GetGUID()))
+        if (AuraEffect const* shield = target->GetAuraEffect(shieldId, EFFECT_0, caster->GetGUID()))
             amount += shield->GetAmount();
 
         // Plafond : valeur de l'effet 0 du passif si elle est renseignée (masse Val'anyr Azimov : 20 % légendaire,
@@ -62,7 +68,15 @@ class spell_custom_garde_lumiere : public AuraScript
         if (amount > cap)
             amount = cap;
 
-        caster->CastSpell(target, AzGarde::SPELL_SHIELD, CastSpellExtraArgs(aurEff).AddSpellBP0(amount));
+        caster->CastSpell(target, shieldId, CastSpellExtraArgs(aurEff).AddSpellBP0(amount));
+
+        // même durée que l'infobulle (6 s), quelle que soit la durée du sort d'origine
+        if (shieldId == AzGarde::SPELL_SHIELD_VALANYR)
+            if (Aura* shield = target->GetAura(shieldId, caster->GetGUID()))
+            {
+                shield->SetMaxDuration(AzGarde::SHIELD_DURATION_MS);
+                shield->SetDuration(AzGarde::SHIELD_DURATION_MS);
+            }
     }
 
     void Register() override
