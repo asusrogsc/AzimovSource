@@ -43,6 +43,7 @@
 #include "ScriptedCreature.h"
 #include "Spell.h"
 #include "SpellInfo.h"
+#include "SpellMgr.h"
 #include "SpellDefines.h"
 #include "TemporarySummon.h"
 #include "ThreatManager.h"
@@ -793,7 +794,7 @@ struct npc_azimov_sujet : public ScriptedAI
         }
         if (!target)
             return false;
-        me->CastSpell(target, SPELL_PW_SHIELD, CastSpellExtraArgs().AddSpellBP0(ScaledAmount(me, 5.0f, "Azimov.Sujets.Soins")));
+        CastHealerSpell(target, SPELL_PW_SHIELD, ScaledAmount(me, 5.0f, "Azimov.Sujets.Soins"));
         _lastShield = getMSTime();
         return true;
     }
@@ -811,9 +812,27 @@ struct npc_azimov_sujet : public ScriptedAI
                 target = member;
         if (!target)
             return false;
-        me->CastSpell(target, SPELL_RENEW, CastSpellExtraArgs().AddSpellBP0(ScaledAmount(me, 1.0f, "Azimov.Sujets.Soins")));
+        CastHealerSpell(target, SPELL_RENEW, ScaledAmount(me, 1.0f, "Azimov.Sujets.Soins"));
         _lastRenew = getMSTime();
         return true;
+    }
+
+    // Sorts de la soigneuse : coût en mana réduit à Azimov.Sujets.Soigneur.CoutMana % (70 par défaut = -30 %).
+    // Le sort est lancé sans coût et on retire nous-mêmes le mana réduit (rien n'est lancé s'il en manque).
+    SpellCastResult CastHealerSpell(Unit* target, uint32 spellId, int32 bp)
+    {
+        SpellInfo const* info = sSpellMgr->GetSpellInfo(spellId);
+        if (!info)
+            return SPELL_FAILED_ERROR;
+        int32 pct = std::max(0, sConfigMgr->GetIntDefault("Azimov.Sujets.Soigneur.CoutMana", 70));
+        int32 cost = std::max(0, info->CalcPowerCost(me, info->GetSchoolMask())) * pct / 100;
+        if (me->GetPower(POWER_MANA) < cost)
+            return SPELL_FAILED_NO_POWER;
+        SpellCastResult res = me->CastSpell(target, spellId,
+            CastSpellExtraArgs(TriggerCastFlags(TRIGGERED_IGNORE_POWER_COST | TRIGGERED_IGNORE_REAGENT_COST)).AddSpellBP0(bp));
+        if (res == SPELL_CAST_OK && cost > 0)
+            me->ModifyPower(POWER_MANA, -cost);
+        return res;
     }
 
     bool HealSomeone(std::vector<Unit*> const& party, float threshold)
@@ -825,7 +844,7 @@ struct npc_azimov_sujet : public ScriptedAI
                 target = member;
         if (!target)
             return false;
-        me->CastSpell(target, SPELL_HEAL, CastSpellExtraArgs().AddSpellBP0(ScaledAmount(me, 4.0f, "Azimov.Sujets.Soins")));
+        CastHealerSpell(target, SPELL_HEAL, ScaledAmount(me, 4.0f, "Azimov.Sujets.Soins"));
         return true;
     }
 
@@ -981,7 +1000,7 @@ struct npc_azimov_sujet : public ScriptedAI
             // Priorités : soin rapide d'urgence, bouclier sur le plus frappé, Rénovation, soin rapide, puis Châtiment
             if (!HealSomeone(party, 50.0f) && !ShieldSomeone(party) && !RenewSomeone(party, 95.0f)
                 && !HealSomeone(party, 80.0f) && me->IsWithinDistInMap(enemy, 30.0f))
-                me->CastSpell(enemy, SPELL_SMITE, CastSpellExtraArgs().AddSpellBP0(ScaledAmount(me, 1.0f, "Azimov.Sujets.Degats")));
+                CastHealerSpell(enemy, SPELL_SMITE, ScaledAmount(me, 1.0f, "Azimov.Sujets.Degats"));
             FollowOwner(owner);
             return;
         }
