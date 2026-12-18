@@ -2563,7 +2563,10 @@ void Spell::EffectEnchantItemTmp(SpellEffIndex effIndex)
     uint32 duration;
 
     // rogue family enchantments exception by duration
-    if (m_spellInfo->Id == 38615)
+    // Azimov : poisons améliorés (Poison mortel 1002814, Poison instantané 1002815) : 24 heures
+    if (m_spellInfo->Id == 1002814 || m_spellInfo->Id == 1002815)
+        duration = 86400;
+    else if (m_spellInfo->Id == 38615)
         duration = 1800;                                    // 30 mins
     // other rogue family enchantments always 1 hour (some have spell damage=0, but some have wrong data in EffBasePoints)
     else if (m_spellInfo->SpellFamilyName == SPELLFAMILY_ROGUE)

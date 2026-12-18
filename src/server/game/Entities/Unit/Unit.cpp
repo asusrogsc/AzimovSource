@@ -6930,6 +6930,10 @@ int32 Unit::SpellDamageBonusDone(Unit* victim, SpellInfo const* spellProto, int3
     if (Player* modOwner = GetSpellModOwner())
         modOwner->ApplySpellMod(spellProto, damagetype == DOT ? SpellModOp::PeriodicHealingAndDamage : SpellModOp::HealingAndDamage, tmpDamage);
 
+    // Azimov : poisons de voleur améliorés (Poison mortel 1002812, Poison instantané 1002813) : +30 % de dégâts
+    if (spellProto->Id == 1002812 || spellProto->Id == 1002813)
+        tmpDamage *= 1.3f;
+
     tmpDamage = CustomStats::ApplyVersatilityDone(this, victim, tmpDamage, CustomStats::AmountKind::Damage); // Polyvalence
 
     return int32(std::max(tmpDamage, 0.0f));
