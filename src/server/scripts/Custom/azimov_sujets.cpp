@@ -23,6 +23,11 @@
  *     Azimov.Sujets.<Role>.DegatsSubis : dégâts reçus
  *   Azimov.Sujets.Menace (150) : le tank sujet garde au moins ce % de la plus forte menace des autres membres
  *   Azimov.Sujets.Skada (0) : essai, sujets « créés par » le joueur pour apparaître dans Skada / Recount
+ *   Dans les donjons Azimov (Azimov.DonjonsAzimov), en % et EN PLUS des réglages ci-dessus :
+ *     Azimov.Sujets.DonjonsAzimov.Vie / .Degats / .DegatsSubis / .Soins (100) : tous les sujets
+ *     Azimov.Sujets.DonjonsAzimov.<Role>.Vie / .Degats / .DegatsSubis (100 ; Tank.DegatsSubis : 80 par défaut,
+ *       ancienne clé Azimov.Sujets.Tank.DegatsSubisDonjonsAzimov encore lue si la nouvelle est absente)
+ *     Azimov.Sujets.DonjonsAzimov.Menace (= Azimov.Sujets.Menace si absent)
  */
 
 #include "ScriptMgr.h"
@@ -155,14 +160,37 @@ namespace
         return false;
     }
 
-    // Tank sujet dans un donjon custom : dégâts subis × Azimov.Sujets.Tank.DegatsSubisDonjonsAzimov (80 % par défaut)
-    float CustomDungeonTankPct(Unit const* target)
+    // Le sujet est-il dans un donjon Azimov ?
+    bool InAzimovDungeon(Unit const* unit)
     {
-        if (!target || target->GetTypeId() != TYPEID_UNIT || target->GetEntry() != NPC_SUJET_TANK)
+        return unit && unit->GetTypeId() == TYPEID_UNIT && RoleKey(unit->GetEntry()) && IsAzimovDungeon(unit->GetMapId());
+    }
+
+    // Réglage « tous les sujets » dans les donjons Azimov : Azimov.Sujets.DonjonsAzimov.<setting> (100 % par défaut)
+    float DonjonAllPct(Unit const* unit, char const* setting)
+    {
+        if (!InAzimovDungeon(unit))
             return 1.0f;
-        if (!IsAzimovDungeon(target->GetMapId()))
+        return float(std::max(0, sConfigMgr->GetIntDefault(std::string("Azimov.Sujets.DonjonsAzimov.") + setting, 100))) / 100.0f;
+    }
+
+    // Réglage par rôle dans les donjons Azimov : Azimov.Sujets.DonjonsAzimov.<Role>.<setting> (100 % par défaut ;
+    // Tank.DegatsSubis = 80 % par défaut, ou l'ancienne clé Azimov.Sujets.Tank.DegatsSubisDonjonsAzimov)
+    float DonjonRolePct(Unit const* unit, char const* setting)
+    {
+        if (!InAzimovDungeon(unit))
             return 1.0f;
-        return float(std::max(0, sConfigMgr->GetIntDefault("Azimov.Sujets.Tank.DegatsSubisDonjonsAzimov", 80))) / 100.0f;
+        char const* role = RoleKey(unit->GetEntry());
+        int32 def = 100;
+        if (unit->GetEntry() == NPC_SUJET_TANK && std::string(setting) == "DegatsSubis")
+            def = sConfigMgr->GetIntDefault("Azimov.Sujets.Tank.DegatsSubisDonjonsAzimov", 80);
+        return float(std::max(0, sConfigMgr->GetIntDefault(std::string("Azimov.Sujets.DonjonsAzimov.") + role + "." + setting, def))) / 100.0f;
+    }
+
+    // Les deux à la fois (tous les sujets × rôle)
+    float DonjonPct(Unit const* unit, char const* setting)
+    {
+        return DonjonAllPct(unit, setting) * DonjonRolePct(unit, setting);
     }
 
     bool Enabled()
@@ -243,7 +271,7 @@ namespace
     {
         sujet->SetLevel(level);
         sujet->UpdateLevelDependantStats();
-        if (float vie = RolePct(sujet, "Vie"); vie != 1.0f)
+        if (float vie = RolePct(sujet, "Vie") * DonjonPct(sujet, "Vie"); vie != 1.0f)
         {
             uint32 health = std::max<uint32>(1, uint32(float(sujet->GetCreateHealth()) * vie));
             sujet->SetCreateHealth(health);
@@ -436,6 +464,8 @@ namespace
     {
         float level = float(me->getLevel());
         float pct = float(sConfigMgr->GetIntDefault(configKey, 100)) / 100.0f;
+        if (std::string(configKey) == "Azimov.Sujets.Soins")
+            pct *= DonjonAllPct(me, "Soins");          // donjons Azimov (les dégâts passent par azimov_sujets_damage)
         return std::max(1, int32((level * level * perLevelSquared + 30.0f) * pct));
     }
 }
@@ -717,7 +747,10 @@ struct npc_azimov_sujet : public ScriptedAI
     // que ses dégâts dépassaient les 110 %, puis revenaient une demi-seconde plus tard (va-et-vient).
     void TauntAll(std::vector<Unit*> const& party)
     {
-        float const pct = std::max(110, sConfigMgr->GetIntDefault("Azimov.Sujets.Menace", 150)) / 100.0f;
+        int32 menace = sConfigMgr->GetIntDefault("Azimov.Sujets.Menace", 150);
+        if (InAzimovDungeon(me))
+            menace = sConfigMgr->GetIntDefault("Azimov.Sujets.DonjonsAzimov.Menace", menace);
+        float const pct = std::max(110, menace) / 100.0f;
         float const base = float(me->getLevel()) * 100.0f;
 
         std::vector<Unit*> enemies;
@@ -1161,7 +1194,7 @@ public:
 };
 
 // Dégâts infligés / subis par rôle (Azimov.Sujets.<Role>.Degats / .DegatsSubis)
-// + tank sujet dans les donjons customs (Azimov.Sujets.Tank.DegatsSubisDonjonsAzimov)
+// + réglages des donjons Azimov (Azimov.Sujets.DonjonsAzimov.*)
 class azimov_sujets_damage : public UnitScript
 {
 public:
@@ -1169,7 +1202,8 @@ public:
 
     static float Factor(Unit* target, Unit* attacker)
     {
-        return RolePct(attacker, "Degats") * RolePct(target, "DegatsSubis") * CustomDungeonTankPct(target);
+        return RolePct(attacker, "Degats") * RolePct(target, "DegatsSubis")
+             * DonjonPct(attacker, "Degats") * DonjonPct(target, "DegatsSubis");
     }
 
     void ModifyMeleeDamage(Unit* target, Unit* attacker, uint32& damage) override
