@@ -263,6 +263,11 @@ struct boss_jindo_the_godbreaker : public BossAI
     {
         instance->SendEncounterUnit(ENCOUNTER_FRAME_DISENGAGE, me);
         DoCastSelf(SPELL_TRANSFORM, true);
+        // Azimov : la rencontre passe enfin à DONE (sinon elle reste « en cours » : sauvegarde d'instance fausse,
+        // personne ne peut revenir dans le donjon). Pas de summons.DespawnAll() ici : Hakkar et l'esprit de
+        // Jin'do jouent encore la fin (AttackJindoEvent 19,5 s plus tard).
+        events.Reset();
+        instance->SetBossState(DATA_JINDO_THE_GODBREAKER, DONE);
     }
 
     void DamageTaken(Unit* /*attacker*/, uint32& damage) override
