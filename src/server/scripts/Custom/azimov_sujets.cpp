@@ -21,10 +21,12 @@
  *     Azimov.Sujets.<Role>.Vie         : points de vie
  *     Azimov.Sujets.<Role>.Degats      : tous les dégâts infligés (mêlée, sorts, effets périodiques)
  *     Azimov.Sujets.<Role>.DegatsSubis : dégâts reçus
+ *     Azimov.Sujets.<Role>.Mana        : mana maximum (sujets à mana : soigneur, lanceur, distance)
+ *   Azimov.Sujets.RegenManaCombat (100) : vitesse de regain de mana en combat (100 = 1 % du mana max par demi-seconde)
  *   Azimov.Sujets.Menace (150) : le tank sujet garde au moins ce % de la plus forte menace des autres membres
  *   Azimov.Sujets.Skada (0) : essai, sujets « créés par » le joueur pour apparaître dans Skada / Recount
  *   Dans les donjons Azimov (Azimov.DonjonsAzimov), en % et EN PLUS des réglages ci-dessus :
- *     Azimov.Sujets.DonjonsAzimov.Vie / .Degats / .DegatsSubis / .Soins (100) : tous les sujets
+ *     Azimov.Sujets.DonjonsAzimov.Vie / .Mana / .Degats / .DegatsSubis / .Soins (100) : tous les sujets
  *     Azimov.Sujets.DonjonsAzimov.<Role>.Vie / .Degats / .DegatsSubis (100 ; Tank.DegatsSubis : 80 par défaut,
  *       ancienne clé Azimov.Sujets.Tank.DegatsSubisDonjonsAzimov encore lue si la nouvelle est absente)
  *     Azimov.Sujets.DonjonsAzimov.Menace (= Azimov.Sujets.Menace si absent)
@@ -277,6 +279,14 @@ namespace
             sujet->SetCreateHealth(health);
             sujet->SetStatFlatModifier(UNIT_MOD_HEALTH, BASE_VALUE, float(health));
             sujet->UpdateMaxHealth();
+        }
+        // Azimov 18/12 : mana par rôle (Azimov.Sujets.<Role>.Mana, + DonjonsAzimov) — base du jeu × ModMana × réglage
+        if (float mana = RolePct(sujet, "Mana") * DonjonPct(sujet, "Mana"); mana != 1.0f && sujet->GetPowerType() == POWER_MANA)
+        {
+            CreatureTemplate const* cInfo = sujet->GetCreatureTemplate();
+            sujet->SetStatPctModifier(UNIT_MOD_MANA, BASE_PCT, cInfo->ModMana * cInfo->ModManaExtra * mana);
+            sujet->UpdateMaxPower(POWER_MANA);
+            sujet->SetFullPower(POWER_MANA);
         }
     }
 
@@ -598,7 +608,7 @@ struct npc_azimov_sujet : public ScriptedAI
         return best;
     }
 
-    // Mana : jamais à sec. En combat +1 % par demi-seconde ; hors combat, si le joueur ne bouge pas,
+    // Mana : jamais à sec. En combat +1 % par demi-seconde (× Azimov.Sujets.RegenManaCombat %) ; hors combat, si le joueur ne bouge pas,
     // le sujet s'assoit et boit (+8 % par demi-seconde) jusqu'à être plein. La boisson ne se consomme pas.
     void RegenMana(Player* owner, bool inCombat)
     {
@@ -610,7 +620,7 @@ struct npc_azimov_sujet : public ScriptedAI
         {
             StopDrinking();
             if (me->GetPower(POWER_MANA) < maxMana)
-                me->ModifyPower(POWER_MANA, std::max(1, maxMana / 100));
+                me->ModifyPower(POWER_MANA, std::max(1, int32(int64(maxMana) * std::max(0, sConfigMgr->GetIntDefault("Azimov.Sujets.RegenManaCombat", 100)) / 10000)));
             return;
         }
 
