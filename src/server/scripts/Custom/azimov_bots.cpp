@@ -1095,7 +1095,7 @@ public:
             handler->SendSysMessage("Le bot n'est pas connecté.");
             return;
         }
-        _leave = true;
+        _mustQuit = true;
         _auto = false;
         handler->SendSysMessage("Le bot se retire. Arrivée automatique coupée (.azbot auto pour la remettre).");
     }
@@ -1253,7 +1253,7 @@ private:
         _needTime = 0;
         _retryDelay = 5 * IN_MILLISECONDS;
         _team = team;
-        _leave = false;
+        _mustQuit = false;
         _prepared = false;
         _instance = 0;
         sWorld->AddSession(NewSession(_account));
@@ -1309,7 +1309,7 @@ private:
 
         uint8 team = TEAM_ALLIANCE;
         Battleground* bg = FindNeed(team);
-        if (_leave || !bg || team != _team)
+        if (_mustQuit || !bg || team != _team)
         {
             SetState(STATE_LEAVING);
             return;
@@ -1378,7 +1378,7 @@ private:
         }
 
         Battleground* bg = bot->GetBattleground();
-        if (_leave || !bg || bg->GetInstanceID() != _instance || bg->GetStatus() == STATUS_WAIT_LEAVE || ShouldGiveUpSlot(bg))
+        if (_mustQuit || !bg || bg->GetInstanceID() != _instance || bg->GetStatus() == STATUS_WAIT_LEAVE || ShouldGiveUpSlot(bg))
         {
             SetState(STATE_LEAVING);
             return;
@@ -1414,7 +1414,7 @@ private:
         if (Battleground* bg = bot->GetBattleground())
         {
             // laisse le tableau des scores quelques secondes en fin de partie
-            if (bg->GetStatus() == STATUS_WAIT_LEAVE && !_leave && _stateTime < 10 * IN_MILLISECONDS)
+            if (bg->GetStatus() == STATUS_WAIT_LEAVE && !_mustQuit && _stateTime < 10 * IN_MILLISECONDS)
                 return;
             // invité mais jamais entré : rendre la place
             if (!bg->IsPlayerInBattleground(bot->GetGUID()) && bg->GetInstanceID() == _instance)
@@ -1429,7 +1429,7 @@ private:
     }
 
     bool _auto = true;
-    bool _leave = false;
+    bool _mustQuit = false;
     bool _prepared = false;
     uint32 _delay = 20 * IN_MILLISECONDS;
     uint32 _retryDelay = 5 * IN_MILLISECONDS;
