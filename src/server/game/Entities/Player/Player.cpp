@@ -45,6 +45,7 @@
 #include "CombatLogPackets.h"
 #include "Common.h"
 #include "ConditionMgr.h"
+#include "Config.h"
 #include "CreatureAI.h"
 #include "DatabaseEnv.h"
 #include "DB2Stores.h"
@@ -6534,6 +6535,11 @@ bool Player::RewardHonor(Unit* victim, uint32 groupsize, int32 honor, bool pvpto
     }
 
     honor_f *= sWorld->getRate(RATE_HONOR);
+
+    // Azimov : honneur réduit contre un bot
+    if (victim && victim != this && victim->IsPlayer() && victim->ToPlayer()->GetSession()->IsBot())
+        ApplyPct(honor_f, float(sConfigMgr->GetIntDefault("Azimov.Bots.Honneur", 25)));
+
     // Back to int now
     honor = int32(honor_f);
     // honor - for show honor points in log

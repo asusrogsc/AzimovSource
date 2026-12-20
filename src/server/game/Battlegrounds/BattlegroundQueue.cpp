@@ -761,6 +761,42 @@ bool BattlegroundQueue::CheckSkirmishForSameFaction(BattlegroundBracketId bracke
     return true;
 }
 
+// Azimov
+bool BattlegroundQueue::StartIncomplete(BattlegroundTypeId bgTypeId, PvPDifficultyEntry const* bracketEntry, uint32 waitTime)
+{
+    Battleground* bg_template = sBattlegroundMgr->GetBattlegroundTemplate(bgTypeId);
+    if (!bg_template || !bracketEntry)
+        return false;
+
+    BattlegroundBracketId const bracketId = bracketEntry->GetBracketId();
+    uint32 const now = GameTime::GetGameTimeMS();
+
+    bool ready = false;
+    for (uint32 i = 0; i < BG_QUEUE_GROUP_TYPES_COUNT && !ready; ++i)
+        for (GroupQueueInfo const* ginfo : m_QueuedGroups[bracketId][i])
+            if (!ginfo->IsInvitedToBGInstanceGUID && now - ginfo->JoinTime >= waitTime)
+            {
+                ready = true;
+                break;
+            }
+
+    if (!ready)
+        return false;
+
+    Battleground* bg = sBattlegroundMgr->CreateNewBattleground(bgTypeId, bracketEntry, 0, false);
+    if (!bg)
+        return false;
+
+    uint32 const maxPlayers = bg_template->GetMaxPlayersPerTeam();
+    for (uint32 i = 0; i < BG_QUEUE_GROUP_TYPES_COUNT; ++i)
+        for (GroupQueueInfo* ginfo : m_QueuedGroups[bracketId][i])
+            if (!ginfo->IsInvitedToBGInstanceGUID && bg->GetInvitedCount(ginfo->Team) + ginfo->Players.size() <= maxPlayers)
+                InviteGroupToBG(ginfo, bg, ginfo->Team);
+
+    bg->StartBattleground();
+    return true;
+}
+
 void BattlegroundQueue::UpdateEvents(uint32 diff)
 {
     m_events.Update(diff);

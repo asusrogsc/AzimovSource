@@ -22,6 +22,7 @@
 #include "Chat.h"
 #include "ChatTextBuilder.h"
 #include "Creature.h"
+#include "Config.h"
 #include "CreatureTextMgr.h"
 #include "DatabaseEnv.h"
 #include "Formulas.h"
@@ -811,9 +812,24 @@ void Battleground::EndBattleground(uint32 winner)
 
     BattlegroundQueueTypeId bgQueueTypeId = BattlegroundMgr::BGQueueTypeId(GetTypeID(), GetArenaType());
 
+    // Azimov : contre une équipe composée au moins pour moitié de bots, honneur de fin réduit et aucun point de conquête
+    uint32 teamPlayers[BG_TEAMS_COUNT] = { }, teamBots[BG_TEAMS_COUNT] = { };
+    for (auto const& itr : m_Players)
+    {
+        Player* player = ObjectAccessor::FindConnectedPlayer(itr.first);
+        if (!player)
+            continue;
+        uint32 const index = itr.second.Team == HORDE ? TEAM_HORDE : TEAM_ALLIANCE;
+        ++teamPlayers[index];
+        if (player->GetSession()->IsBot())
+            ++teamBots[index];
+    }
+
     for (BattlegroundPlayerMap::iterator itr = m_Players.begin(); itr != m_Players.end(); ++itr)
     {
         uint32 team = itr->second.Team;
+        uint32 const enemyIndex = team == HORDE ? TEAM_ALLIANCE : TEAM_HORDE;
+        bool const againstBots = teamBots[enemyIndex] && teamBots[enemyIndex] * 2 >= teamPlayers[enemyIndex];
 
         Player* player = _GetPlayer(itr, "EndBattleground");
         if (!player)
@@ -837,6 +853,12 @@ void Battleground::EndBattleground(uint32 winner)
 
         uint32 winnerHonor = player->GetRandomWinner() ? sWorld->getIntConfig(CONFIG_BG_REWARD_WINNER_HONOR_LAST) : sWorld->getIntConfig(CONFIG_BG_REWARD_WINNER_HONOR_FIRST);
         uint32 loserHonor = player->GetRandomWinner() ? sWorld->getIntConfig(CONFIG_BG_REWARD_LOSER_HONOR_LAST) : sWorld->getIntConfig(CONFIG_BG_REWARD_LOSER_HONOR_FIRST);
+        if (againstBots)
+        {
+            uint32 const pct = uint32(std::max(0, sConfigMgr->GetIntDefault("Azimov.Bots.Honneur", 25)));
+            winnerHonor = winnerHonor * pct / 100;
+            loserHonor = loserHonor * pct / 100;
+        }
 
         if (isBattleground() && sWorld->getBoolConfig(CONFIG_BATTLEGROUND_STORE_STATISTICS_ENABLE))
         {
@@ -867,14 +889,14 @@ void Battleground::EndBattleground(uint32 winner)
             if (IsRandom() || BattlegroundMgr::IsBGWeekend(GetTypeID()))
             {
                 UpdatePlayerScore(player, SCORE_BONUS_HONOR, winnerHonor);
-                if (!player->GetRandomWinner())
+                if (!player->GetRandomWinner() && !againstBots)
                 {
                     // 100cp awarded for the first random battleground won each day
                     player->ModifyCurrency(CURRENCY_TYPE_CONQUEST_META_ARENA, sWorld->getIntConfig(CONFIG_BG_REWARD_WINNER_CONQUEST_FIRST));
                     player->SetRandomWinner(true);
                 }
             }
-            else // 50cp awarded for each non-rated battleground won
+            else if (!againstBots) // 50cp awarded for each non-rated battleground won
                 player->ModifyCurrency(CURRENCY_TYPE_CONQUEST_META_ARENA, sWorld->getIntConfig(CONFIG_BG_REWARD_WINNER_CONQUEST_LAST));
 
             player->UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_WIN_BG, 1);
