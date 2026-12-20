@@ -5773,6 +5773,16 @@ ApplySpellFix({ 1000050 }, [](SpellInfo* spellInfo)
         spellInfo->DmgClass = SPELL_DAMAGE_CLASS_NONE;
     });
 
+    // Azimov - cape des cometes : les sorts copies avaient la portee de leur modele (Sacre = 0 m, donc jamais
+    // de comete de Lumiere ; Nature 30 m, Ombre 40 m). La portee est deja controlee par le sort du joueur.
+    ApplySpellFix({
+        1002626, 1002627, 1002628, 1002629, 1002630, 1002631, // degats
+        1002632, 1002633, 1002634, 1002635, 1002636, 1002637  // visuels
+    }, [](SpellInfo* spellInfo)
+    {
+        spellInfo->RangeEntry = sSpellRangeStore.LookupEntry(13); // 50000yd
+    });
+
     // FORCE L'ENREGISTREMENT DANS LE DICTIONNAIRE DE COMBAT (BYPASS SÉCURITÉ CATACLYSM)
     // On leur donne l'id de difficulté 1 (Normal) pour que le moteur accepte de les lancer
     sSpellMgr->SetSpellDifficultyId(1000024, 1);

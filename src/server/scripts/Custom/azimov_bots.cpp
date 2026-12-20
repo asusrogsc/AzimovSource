@@ -1084,7 +1084,6 @@ public:
                 handler->SendSysMessage("Échec de la création d'un personnage (voir le journal du serveur).");
         }
 
-        LoadCharacters();
         handler->SendSysMessage("Niveau 85, talents et équipement seront donnés à la première connexion du bot.");
     }
 
@@ -1185,9 +1184,16 @@ private:
 
         CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
         player->SaveToDB(trans, true);
-        CharacterDatabase.DirectCommitTransaction(trans);
+        // les requêtes de sauvegarde n'existent que sur la connexion asynchrone : jamais DirectCommitTransaction ici
+        CharacterDatabase.CommitTransaction(trans);
 
         sCharacterCache->AddCharacterCacheEntry(player->GetGUID(), _account, player->GetName(), GENDER_MALE, player->getRace(), player->getClass(), player->getLevel());
+
+        // sauvegarde encore en cours : ne pas relire la base
+        BotCharacter& character = _characters[Player::TeamForRace(race) == HORDE ? TEAM_HORDE : TEAM_ALLIANCE];
+        character.Guid = player->GetGUID();
+        character.Name = player->GetName();
+        character.Level = player->getLevel();
         return true;
     }
 
@@ -1266,6 +1272,7 @@ private:
         _retryDelay = MINUTE * IN_MILLISECONDS;
         if (WorldSession* session = GetSession())
             session->KickPlayer();
+        LoadCharacters();                                   // personnage supprimé ou jamais enregistré ?
         SetState(STATE_OFFLINE);
     }
 
