@@ -3264,6 +3264,21 @@ void Spell::DoSpellEffectHit(Unit* unit, uint8 effIndex, TargetInfo& hitInfo)
     _spellAura = nullptr;
 }
 
+// Azimov : Frénésie sanglante (30069 / 30070) n'a pas de durée propre, elle dure autant que les saignements du guerrier.
+// Pourfendre (772) pose son saignement par un autre sort (94009) : la durée de 772 était introuvable et le débuff devenait permanent.
+static int32 GetLongestWarriorBleed(Unit const* target, ObjectGuid casterGuid)
+{
+    int32 longest = 0;
+    for (auto const& itr : target->GetAppliedAuras())
+    {
+        Aura const* aura = itr.second->GetBase();
+        if (aura->GetCasterGUID() == casterGuid && aura->GetSpellInfo()->SpellFamilyName == SPELLFAMILY_WARRIOR
+            && aura->HasEffectType(SPELL_AURA_PERIODIC_DAMAGE))
+            longest = std::max(longest, aura->GetDuration());
+    }
+    return longest;
+}
+
 void Spell::DoTriggersOnSpellHit(Unit* unit)
 {
     // handle SPELL_AURA_ADD_TARGET_TRIGGER auras
@@ -3286,6 +3301,18 @@ void Spell::DoTriggersOnSpellHit(Unit* unit)
                 {
                     if (Aura* triggeredAur = unit->GetAura(i->triggeredSpell->Id, m_caster->GetGUID()))
                     {
+                        if (i->triggeredSpell->Id == 30069 || i->triggeredSpell->Id == 30070)
+                        {
+                            if (int32 const bleed = GetLongestWarriorBleed(unit, m_caster->GetGUID()))
+                            {
+                                triggeredAur->SetMaxDuration(bleed);
+                                triggeredAur->SetDuration(bleed);
+                            }
+                            else
+                                triggeredAur->Remove();
+                            continue;
+                        }
+
                         // get duration from aura-only once
                         if (!_duration)
                         {

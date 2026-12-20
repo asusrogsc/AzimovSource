@@ -1,16 +1,19 @@
 /*
- * Azimov - Bots joueurs, étape 1 : un compte, un bot, Goulet des Chanteguerres.
+ * Azimov - Bots joueurs, étape 2 : équipes complètes au Goulet des Chanteguerres.
  *
- * - Le bot est un vrai personnage (Player) dont la session n'a pas de client (WorldSession::SetBot).
- * - Un compte AZBOT1, deux guerriers : un Horde, un Alliance. Un seul est connecté à la fois.
- * - Hors champ de bataille, il est déconnecté. Il n'arrive que si un Goulet est lancé, qu'un vrai joueur
- *   s'y trouve et qu'un camp a moins de joueurs que l'autre. Il repart quand le camp est plein,
- *   quand il ne reste plus de vrai joueur ou quand la partie est finie.
- * - Il joue les objectifs tout seul : drapeau, retour à la base, drapeaux au sol, porteur ennemi.
+ * - Un bot est un vrai personnage (Player) dont la session n'a pas de client (WorldSession::SetBot).
+ * - 10 comptes AZBOT1 à AZBOT10 : guerrier Armes, prêtre Sacré, mage Givre, paladin Vindicte, chasseur
+ *   Précision, deux fois. Chaque compte a un personnage Alliance et un Horde, un seul est connecté à la fois.
+ * - Hors champ de bataille, tous sont déconnectés. Un joueur qui attend le Goulet depuis 2 minutes fait
+ *   lancer la partie, même seul : les bots complètent les deux équipes et cèdent leur place aux vrais joueurs.
+ * - Guerrier et paladin attaquent, mage et chasseur gardent la base, le prêtre suit et soigne (joueurs compris).
  *
  * worldserver.conf (facultatif) :
- *   Azimov.Bots.Actif = 1     arrivée automatique (0 = jamais)
- *   Azimov.Bots.Delai = 20    secondes laissées aux vrais joueurs avant l'arrivée du bot
+ *   Azimov.Bots.Actif   = 1     arrivée automatique (0 = jamais)
+ *   Azimov.Bots.Equipe  = 5     taille des équipes à compléter (1 à 10)
+ *   Azimov.Bots.Attente = 120   secondes d'attente dans la file avant de lancer un Goulet incomplet (0 = jamais)
+ *   Azimov.Bots.Delai   = 5     secondes entre l'entrée du premier joueur et l'arrivée des bots
+ *   Azimov.Bots.Honneur = 25    pourcentage d'honneur gagné contre des bots
  *
  * Commandes MJ : .azbot creer | etat | auto | retirer
  *
@@ -25,6 +28,7 @@
 #include "CharacterCache.h"
 #include "Chat.h"
 #include "Config.h"
+#include "CreatureAI.h"
 #include "DatabaseEnv.h"
 #include "DBCStores.h"
 #include "GameObject.h"
@@ -37,6 +41,7 @@
 #include "MoveSpline.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
+#include "Pet.h"
 #include "Player.h"
 #include "Random.h"
 #include "RBAC.h"
@@ -48,6 +53,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <memory>
 #include <queue>
 #include <string>
@@ -55,28 +61,22 @@
 
 namespace AzimovBots
 {
-char const* const ACCOUNT_NAME = "AZBOT1";
-uint32 const THINK_INTERVAL  = 200;     // ms
-uint8 const  BOT_LEVEL       = 85;
-uint32 const GEAR_ILVL_MIN   = 318;
-uint32 const GEAR_ILVL_MAX   = 358;     // équipement JcJ de début Cataclysm
-uint32 const GEAR_ENTRY_MAX  = 80000;   // au-delà : objets custom
-uint32 const SPELL_DESERTER  = 26013;
+uint32 const BOT_COUNT        = 10;
+uint32 const WARSONG_MAP      = 489;
+uint32 const THINK_INTERVAL   = 200;    // ms
+uint8 const  BOT_LEVEL        = 85;
+uint32 const GEAR_ILVL_MIN    = 318;
+uint32 const GEAR_ILVL_MAX    = 358;    // équipement JcJ de début Cataclysm
+uint32 const GEAR_ENTRY_MAX   = 80000;  // au-delà : objets custom
+uint32 const HUNTER_PET_ENTRY = 299;    // jeune loup
 
-enum WarriorSpells : uint32
+enum BotSpells : uint32
 {
-    SPELL_BATTLE_STANCE  = 2457,
-    SPELL_BATTLE_SHOUT   = 6673,
-    SPELL_CHARGE         = 100,
-    SPELL_MORTAL_STRIKE  = 12294,
-    SPELL_COLOSSUS_SMASH = 86346,
-    SPELL_OVERPOWER      = 7384,
-    SPELL_EXECUTE        = 5308,
-    SPELL_VICTORY_RUSH   = 34428,
-    SPELL_HAMSTRING      = 1715,
-    SPELL_REND           = 772,
-    SPELL_HEROIC_STRIKE  = 78,
-    SPELL_PUMMEL         = 6552
+    SPELL_DESERTER       = 26013,
+    SPELL_PVP_TRINKET    = 42292,
+    SPELL_RIDING         = 33391,
+    SPELL_MOUNT_HORDE    = 23250,
+    SPELL_MOUNT_ALLIANCE = 23227
 };
 
 struct NavNode { float x, y, z; };
@@ -323,13 +323,78 @@ static std::vector<NavNode> BuildRoute(NavNode const& from, NavNode const& to, u
 }
 
 // ---------------------------------------------------------------------------------------------------------
-// Préparation du personnage : niveau 85, sorts, talents Armes, équipement résilience
+// Classes jouées par les bots
+// ---------------------------------------------------------------------------------------------------------
+struct BotClass
+{
+    uint8 Class;
+    uint8 TalentTab;            // ordre de l'arbre principal
+    uint32 Stat;                // statistique principale de l'équipement
+    uint32 ArmorSubClass;
+    uint32 WeaponMask;          // armes à deux mains, masque de sous-classes
+    uint32 RangedMask;          // arme à distance, 0 = aucune
+    bool Spirit;                // esprit accepté
+    float Range;                // portée de combat, 0 = mêlée
+    bool Healer;
+    bool Defender;              // garde la base
+    uint8 Races[2];             // Alliance, Horde
+    char const* Names[2][4];
+    char const* Label;
+};
+
+// L'ordre est aussi celui dans lequel une équipe se complète
+BotClass const Classes[] =
+{
+    { CLASS_WARRIOR, 0, ITEM_MOD_STRENGTH, ITEM_SUBCLASS_ARMOR_PLATE,
+        (1 << ITEM_SUBCLASS_WEAPON_AXE2) | (1 << ITEM_SUBCLASS_WEAPON_MACE2) | (1 << ITEM_SUBCLASS_WEAPON_SWORD2) | (1 << ITEM_SUBCLASS_WEAPON_POLEARM), 0,
+        false, 0.0f, false, false, { RACE_HUMAN, RACE_ORC },
+        { { "Botalric", "Bothadrien", "Botgaranth", "Botlucian" }, { "Botgrum", "Botkarg", "Botrokmar", "Botzugor" } }, "guerrier" },
+    { CLASS_PRIEST, 1, ITEM_MOD_INTELLECT, ITEM_SUBCLASS_ARMOR_CLOTH,
+        (1 << ITEM_SUBCLASS_WEAPON_STAFF), (1 << ITEM_SUBCLASS_WEAPON_WAND),
+        true, 28.0f, true, false, { RACE_DWARF, RACE_UNDEAD_PLAYER },
+        { { "Botbrunna", "Botmagda", "Botthyra", "Bothilda" }, { "Botmortis", "Botvesper", "Botcendre", "Botlivor" } }, "prêtre" },
+    { CLASS_MAGE, 2, ITEM_MOD_INTELLECT, ITEM_SUBCLASS_ARMOR_CLOTH,
+        (1 << ITEM_SUBCLASS_WEAPON_STAFF), (1 << ITEM_SUBCLASS_WEAPON_WAND),
+        false, 28.0f, false, true, { RACE_GNOME, RACE_TROLL },
+        { { "Botfizz", "Botpixel", "Bottinka", "Botwizzel" }, { "Botzenji", "Botrakka", "Botjinzo", "Botvolka" } }, "mage" },
+    { CLASS_PALADIN, 2, ITEM_MOD_STRENGTH, ITEM_SUBCLASS_ARMOR_PLATE,
+        (1 << ITEM_SUBCLASS_WEAPON_AXE2) | (1 << ITEM_SUBCLASS_WEAPON_MACE2) | (1 << ITEM_SUBCLASS_WEAPON_SWORD2) | (1 << ITEM_SUBCLASS_WEAPON_POLEARM), 0,
+        false, 0.0f, false, false, { RACE_HUMAN, RACE_BLOODELF },
+        { { "Botgodric", "Botlothar", "Botperrin", "Bottancred" }, { "Botsolanar", "Botkaelen", "Bottheron", "Botvalen" } }, "paladin" },
+    { CLASS_HUNTER, 1, ITEM_MOD_AGILITY, ITEM_SUBCLASS_ARMOR_MAIL,
+        (1 << ITEM_SUBCLASS_WEAPON_AXE2) | (1 << ITEM_SUBCLASS_WEAPON_SWORD2) | (1 << ITEM_SUBCLASS_WEAPON_POLEARM) | (1 << ITEM_SUBCLASS_WEAPON_STAFF),
+        (1 << ITEM_SUBCLASS_WEAPON_BOW) | (1 << ITEM_SUBCLASS_WEAPON_GUN) | (1 << ITEM_SUBCLASS_WEAPON_CROSSBOW),
+        false, 30.0f, false, true, { RACE_NIGHTELF, RACE_ORC },
+        { { "Botsylvan", "Botfaelar", "Botlaria", "Botnyssa" }, { "Botdrogan", "Botmokra", "Bothurak", "Botgarosh" } }, "chasseur" }
+};
+size_t const ClassCount = std::size(Classes);
+
+static BotClass const& ClassInfoFor(uint8 classId)
+{
+    for (BotClass const& info : Classes)
+        if (info.Class == classId)
+            return info;
+    return Classes[0];
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Préparation du personnage : niveau 85, sorts, talents, monture, familier, équipement résilience
 // ---------------------------------------------------------------------------------------------------------
 namespace Setup
 {
+    static uint32 EquippedCount(Player* player)
+    {
+        uint32 count = 0;
+        for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
+            if (Item* item = player->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+                if (item->GetTemplate()->GetRequiredLevel() >= 80)
+                    ++count;
+        return count;
+    }
+
     static bool IsNeeded(Player* player)
     {
-        return player->getLevel() < BOT_LEVEL || !player->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND)
+        return player->getLevel() < BOT_LEVEL || EquippedCount(player) < 12 || player->GetFreeTalentPoints() > 5
             || !player->GetPrimaryTalentTree(player->GetActiveSpec());
     }
 
@@ -354,10 +419,10 @@ namespace Setup
         }
     }
 
-    static void LearnTalents(Player* player)
+    static void LearnTalents(Player* player, BotClass const& info)
     {
         if (!player->GetPrimaryTalentTree(player->GetActiveSpec()))
-            player->LearnPrimaryTalentSpecialization(0);            // Armes
+            player->LearnPrimaryTalentSpecialization(info.TalentTab);
 
         uint32 const tree = player->GetPrimaryTalentTree(player->GetActiveSpec());
         std::vector<TalentEntry const*> talents;
@@ -396,25 +461,28 @@ namespace Setup
     {
         switch (inventoryType)
         {
-            case INVTYPE_HEAD:      return { EQUIPMENT_SLOT_HEAD };
-            case INVTYPE_NECK:      return { EQUIPMENT_SLOT_NECK };
-            case INVTYPE_SHOULDERS: return { EQUIPMENT_SLOT_SHOULDERS };
-            case INVTYPE_CHEST:     return { EQUIPMENT_SLOT_CHEST };
-            case INVTYPE_WAIST:     return { EQUIPMENT_SLOT_WAIST };
-            case INVTYPE_LEGS:      return { EQUIPMENT_SLOT_LEGS };
-            case INVTYPE_FEET:      return { EQUIPMENT_SLOT_FEET };
-            case INVTYPE_WRISTS:    return { EQUIPMENT_SLOT_WRISTS };
-            case INVTYPE_HANDS:     return { EQUIPMENT_SLOT_HANDS };
-            case INVTYPE_CLOAK:     return { EQUIPMENT_SLOT_BACK };
-            case INVTYPE_FINGER:    return { EQUIPMENT_SLOT_FINGER1, EQUIPMENT_SLOT_FINGER2 };
-            case INVTYPE_TRINKET:   return { EQUIPMENT_SLOT_TRINKET1, EQUIPMENT_SLOT_TRINKET2 };
-            case INVTYPE_2HWEAPON:  return { EQUIPMENT_SLOT_MAINHAND };
-            default:                return { };
+            case INVTYPE_HEAD:        return { EQUIPMENT_SLOT_HEAD };
+            case INVTYPE_NECK:        return { EQUIPMENT_SLOT_NECK };
+            case INVTYPE_SHOULDERS:   return { EQUIPMENT_SLOT_SHOULDERS };
+            case INVTYPE_CHEST:
+            case INVTYPE_ROBE:        return { EQUIPMENT_SLOT_CHEST };
+            case INVTYPE_WAIST:       return { EQUIPMENT_SLOT_WAIST };
+            case INVTYPE_LEGS:        return { EQUIPMENT_SLOT_LEGS };
+            case INVTYPE_FEET:        return { EQUIPMENT_SLOT_FEET };
+            case INVTYPE_WRISTS:      return { EQUIPMENT_SLOT_WRISTS };
+            case INVTYPE_HANDS:       return { EQUIPMENT_SLOT_HANDS };
+            case INVTYPE_CLOAK:       return { EQUIPMENT_SLOT_BACK };
+            case INVTYPE_FINGER:      return { EQUIPMENT_SLOT_FINGER1, EQUIPMENT_SLOT_FINGER2 };
+            case INVTYPE_TRINKET:     return { EQUIPMENT_SLOT_TRINKET1, EQUIPMENT_SLOT_TRINKET2 };
+            case INVTYPE_2HWEAPON:    return { EQUIPMENT_SLOT_MAINHAND };
+            case INVTYPE_RANGED:
+            case INVTYPE_RANGEDRIGHT: return { EQUIPMENT_SLOT_RANGED };
+            default:                  return { };
         }
     }
 
     // 0 = ne convient pas
-    static uint32 Score(Player* player, ItemTemplate const& item)
+    static uint32 Score(Player* player, BotClass const& info, ItemTemplate const& item)
     {
         if (item.GetId() > GEAR_ENTRY_MAX || item.GetQuality() < ITEM_QUALITY_RARE || item.GetQuality() > ITEM_QUALITY_EPIC)
             return 0;
@@ -425,64 +493,89 @@ namespace Setup
 
         uint32 const type = item.GetInventoryType();
         bool const jewel = type == INVTYPE_NECK || type == INVTYPE_FINGER || type == INVTYPE_TRINKET || type == INVTYPE_CLOAK;
-        if (type == INVTYPE_2HWEAPON)
+        bool const ranged = type == INVTYPE_RANGED || type == INVTYPE_RANGEDRIGHT;
+        if (type == INVTYPE_2HWEAPON || ranged)
         {
-            if (item.GetClass() != ITEM_CLASS_WEAPON)
+            if (item.GetClass() != ITEM_CLASS_WEAPON || !((1u << item.GetSubClass()) & (ranged ? info.RangedMask : info.WeaponMask)))
                 return 0;
         }
-        else if (item.GetClass() != ITEM_CLASS_ARMOR || (!jewel && item.GetSubClass() != ITEM_SUBCLASS_ARMOR_PLATE))
+        else if (item.GetClass() != ITEM_CLASS_ARMOR || (!jewel && item.GetSubClass() != info.ArmorSubClass))
             return 0;
 
-        bool strength = false, resilience = false;
+        bool primary = false, resilience = false;
         for (uint32 i = 0; i < MAX_ITEM_PROTO_STATS; ++i)
         {
-            switch (item.GetItemStatType(i))
-            {
-                case ITEM_MOD_STRENGTH:          strength = true; break;
-                case ITEM_MOD_RESILIENCE_RATING: resilience = true; break;
-                case ITEM_MOD_AGILITY:
-                case ITEM_MOD_INTELLECT:
-                case ITEM_MOD_SPIRIT:            return 0;
-                default: break;
-            }
+            uint32 const stat = uint32(item.GetItemStatType(i));
+            if (stat == info.Stat)
+                primary = true;
+            else if (stat == ITEM_MOD_RESILIENCE_RATING)
+                resilience = true;
+            else if (stat == ITEM_MOD_STRENGTH || stat == ITEM_MOD_AGILITY || stat == ITEM_MOD_INTELLECT)
+                return 0;
+            else if (stat == ITEM_MOD_SPIRIT && !info.Spirit)
+                return 0;
         }
 
-        if (!strength && !(type == INVTYPE_TRINKET && resilience))
+        if (!primary && !(type == INVTYPE_TRINKET && resilience))
             return 0;
 
         return (resilience ? 10000 : 0) + item.GetBaseItemLevel() * 10 + item.GetQuality();
     }
 
-    static void EquipGear(Player* player)
+    // Sans la compétence (plaque, mailles, type d'arme), le serveur refuse l'objet
+    static void LearnSkillFor(Player* player, ItemTemplate const& item)
+    {
+        uint32 const skill = item.GetSkill();
+        if (!skill || player->GetSkillValue(skill))
+            return;
+        uint16 const value = item.GetClass() == ITEM_CLASS_WEAPON ? uint16(BOT_LEVEL * 5) : 1;
+        player->SetSkill(uint16(skill), 0, value, value);
+    }
+
+    static void EquipGear(Player* player, BotClass const& info)
     {
         std::vector<std::pair<uint32, uint32>> candidates[EQUIPMENT_SLOT_END];
         for (auto const& itr : *sObjectMgr->GetItemTemplateStore())
         {
-            std::vector<uint8> const slots = SlotsFor(itr.second.GetInventoryType());
-            if (slots.empty())
+            uint32 const score = Score(player, info, itr.second);
+            if (!score)
                 continue;
-            if (uint32 const score = Score(player, itr.second))
-                for (uint8 slot : slots)
-                    candidates[slot].emplace_back(score, itr.second.GetId());
+            for (uint8 slot : SlotsFor(itr.second.GetInventoryType()))
+                candidates[slot].emplace_back(score, itr.second.GetId());
         }
 
         for (uint8 slot = EQUIPMENT_SLOT_START; slot < EQUIPMENT_SLOT_END; ++slot)
         {
             if (candidates[slot].empty())
+            {
+                if (slot != EQUIPMENT_SLOT_BODY && slot != EQUIPMENT_SLOT_TABARD && slot != EQUIPMENT_SLOT_OFFHAND && (slot != EQUIPMENT_SLOT_RANGED || info.RangedMask))
+                    TC_LOG_ERROR("scripts", "Azimov Bots : aucun objet trouvé pour l'emplacement %u de %s.", uint32(slot), player->GetName().c_str());
                 continue;
+            }
 
             std::sort(candidates[slot].begin(), candidates[slot].end(), std::greater<std::pair<uint32, uint32>>());
 
-            if (player->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+            if (Item* current = player->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+            {
+                if (current->GetTemplate()->GetRequiredLevel() >= 80)
+                    continue;                               // déjà équipé
                 player->DestroyItem(INVENTORY_SLOT_BAG_0, slot, true);
+            }
             if (slot == EQUIPMENT_SLOT_MAINHAND && player->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND))
                 player->DestroyItem(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND, true);
 
             bool equipped = false;
+            InventoryResult lastError = EQUIP_ERR_OK;
             for (auto const& candidate : candidates[slot])
             {
+                ItemTemplate const* item = sObjectMgr->GetItemTemplate(candidate.second);
+                if (!item)
+                    continue;
+                LearnSkillFor(player, *item);
+
                 uint16 dest = 0;
-                if (player->CanEquipNewItem(slot, dest, candidate.second, false) != EQUIP_ERR_OK)
+                lastError = player->CanEquipNewItem(slot, dest, candidate.second, false);
+                if (lastError != EQUIP_ERR_OK)
                     continue;
                 if (player->EquipNewItem(dest, candidate.second, true))
                 {
@@ -491,42 +584,72 @@ namespace Setup
                 }
             }
             if (!equipped)
-                TC_LOG_ERROR("scripts", "Azimov Bots : aucun objet équipable pour l'emplacement %u de %s.", uint32(slot), player->GetName().c_str());
+                TC_LOG_ERROR("scripts", "Azimov Bots : emplacement %u de %s vide, %u objets refusés (dernier code %u).",
+                    uint32(slot), player->GetName().c_str(), uint32(candidates[slot].size()), uint32(lastError));
         }
+    }
+
+    static void CreatePet(Player* player)
+    {
+        if (player->getClass() != CLASS_HUNTER || player->GetPetGUID())
+            return;
+
+        Pet* pet = player->CreateTamedPetFrom(HUNTER_PET_ENTRY, 0);
+        if (!pet)
+            return;
+        pet->GetMap()->AddToMap(pet->ToCreature());
+        player->SetMinion(pet, true);
+        pet->InitTalentForLevel();
+        pet->SavePetToDB(PET_SAVE_NEW_PET);
+        player->PetSpellInitialize();
     }
 
     static void Run(Player* player)
     {
-        if (player->getLevel() < BOT_LEVEL)
+        BotClass const& info = ClassInfoFor(player->getClass());
+        bool const firstTime = player->getLevel() < BOT_LEVEL;
+        if (firstTime)
             player->GiveLevel(BOT_LEVEL);
         player->LearnDefaultSkills();
         LearnClassSpells(player);
-        LearnTalents(player);
-        EquipGear(player);
+        LearnTalents(player, info);
+        player->LearnSpell(SPELL_RIDING, false);
+        player->LearnSpell(player->GetTeam() == HORDE ? SPELL_MOUNT_HORDE : SPELL_MOUNT_ALLIANCE, false);
+        EquipGear(player, info);
+        if (firstTime)
+            CreatePet(player);
         player->SetFullHealth();
+        player->SetFullPower(POWER_MANA);
         player->SaveToDB();
-        TC_LOG_INFO("server.loading", "Azimov Bots : %s est prêt (niveau %u, objets niveau %.0f).",
-            player->GetName().c_str(), uint32(player->getLevel()), player->GetAverageItemLevel());
+        TC_LOG_INFO("server.loading", "Azimov Bots : %s est prêt (niveau %u, %u pièces, objets niveau %.0f, %u points de talent restants).",
+            player->GetName().c_str(), uint32(player->getLevel()), EquippedCount(player), player->GetAverageItemLevel(), player->GetFreeTalentPoints());
     }
 }
 
 // ---------------------------------------------------------------------------------------------------------
-// Intelligence du bot dans le Goulet
+// Intelligence d'un bot dans le Goulet
 // ---------------------------------------------------------------------------------------------------------
 class WarsongBrain
 {
 public:
-    void Reset()
+    void Reset(Player* me)
     {
+        _info = &ClassInfoFor(me->getClass());
+        _now = GameTime::GetGameTimeMS();
         _move = MOVE_NONE;
         _route.clear();
         _routeIndex = 0;
-        _seed = urand(1, 100000);
-        _deadSince = _chaseSince = _ignoreUntil = _waitSince = 0;
+        _deadSince = _chaseSince = _ignoreUntil = _waitSince = _controlledSince = 0;
+        _retreatUntil = _retreatNext = _mountNext = _petNext = 0;
+        _trinketReady = _now;
         _ignored.Clear();
+        _chased.Clear();
         _stuckCheck = 0;
         _stuckCount = 0;
+        _startDelay = 0;
+        _canStop = true;
         _goal = "attend";
+        NewLife();
     }
 
     char const* Goal() const { return _goal; }
@@ -548,25 +671,33 @@ public:
         }
         _deadSince = 0;
 
-        if (me->IsNonMeleeSpellCast(false))
-            return;
-
-        Prepare(me);
-
-        if (bg->GetStatus() != STATUS_IN_PROGRESS)
-        {
-            _goal = "attend l'ouverture des portes";
-            return;
-        }
+        uint8 const mine = me->GetBGTeam() == HORDE ? TEAM_HORDE : TEAM_ALLIANCE;
+        uint8 const theirs = mine == TEAM_HORDE ? TEAM_ALLIANCE : TEAM_HORDE;
+        bool const started = bg->GetStatus() == STATUS_IN_PROGRESS;
 
         if (me->HasUnitState(UNIT_STATE_STUNNED | UNIT_STATE_FLEEING | UNIT_STATE_CONFUSED))
         {
             _move = MOVE_NONE;          // déplacement subi : repartir de zéro ensuite
+            UseTrinket(me, started && bg->GetFlagPickerGUID(theirs) == me->GetGUID());
+            return;
+        }
+        _controlledSince = 0;
+
+        if (me->IsNonMeleeSpellCast(false, false, true))
+            return;
+
+        if (!started)
+        {
+            _goal = "attend l'ouverture des portes";
+            _canStop = true;
+            Prepare(me);
+            // les bots ne sortent pas tous à la même seconde
+            _startDelay = _now + (_seed % 7) * 1000;
             return;
         }
 
-        uint8 const mine = me->GetBGTeam() == HORDE ? TEAM_HORDE : TEAM_ALLIANCE;
-        uint8 const theirs = mine == TEAM_HORDE ? TEAM_ALLIANCE : TEAM_HORDE;
+        if (_now < _startDelay)
+            return;
 
         UseFlags(me, bg, mine, theirs);
         bool const carrying = bg->GetFlagPickerGUID(theirs) == me->GetGUID();
@@ -574,20 +705,64 @@ public:
         Objective const objective = ChooseObjective(me, bg, mine, theirs, carrying);
         _goal = objective.Name;
 
-        Unit* enemy = ChooseEnemy(me, bg, mine, theirs);
+        Player* enemy = ChooseEnemy(me, bg, mine, theirs);
         float const toGoal = Dist(ToNode(*me), objective.Dest);
+
+        if (me->IsMounted() && (enemy || carrying || toGoal < 15.0f))
+            me->RemoveAurasByType(SPELL_AURA_MOUNTED);
+
+        ManagePet(me, enemy);
 
         // Le porteur ne s'arrête pas en route. Un drapeau à portée passe avant le combat.
         bool const fight = enemy && (carrying ? toGoal < 20.0f : !(objective.IsFlag && toGoal < 20.0f));
+        bool const retreating = _now < _retreatUntil;
+        _canStop = !retreating && (!carrying || toGoal < 10.0f) && !(objective.IsFlag && toGoal < 20.0f);
 
-        if (enemy)
-            Attack(me, enemy, fight);
-        else if (me->GetVictim())
-            me->AttackStop();
+        if (_info->Healer)
+        {
+            if (!me->IsMounted() && Heal(me, bg, mine, theirs, enemy))
+                return;
+        }
 
-        if (fight)
+        if (!enemy)
+        {
+            if (me->GetVictim())
+                me->AttackStop();
+            me->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);
+            if (!me->IsMounted())
+                Prepare(me);
+        }
+        else if (!me->IsMounted())
+        {
+            if (Defend(me, enemy, carrying))
+                return;
+
+            // le soigneur suit d'abord son groupe
+            if (!_info->Healer || toGoal < 25.0f)
+            {
+                if (Offense(me, enemy, fight))
+                    return;
+            }
+        }
+
+        if (me->IsNonMeleeSpellCast(false, false, true))
+            return;
+
+        if (retreating)
+            return;
+
+        if (fight && _info->Range > 0.0f && !_info->Healer)
+        {
+            if (StepBack(me, enemy))
+                return;
+            if (me->IsWithinDistInMap(enemy, _info->Range) && me->IsWithinLOSInMap(enemy))
+                Hold(me);
+            else
+                MoveTo(me, ToNode(*enemy), 4.0f);
+        }
+        else if (fight && !_info->Healer)
             Chase(me, enemy);
-        else
+        else if (!TryMount(me, enemy, carrying, toGoal))
             MoveTo(me, objective.Dest, objective.Stop);
     }
 
@@ -602,12 +777,31 @@ private:
         bool IsFlag;        // drapeau à ramasser ou à rendre
     };
 
+    void NewLife()
+    {
+        _seed = urand(1, 100000);       // autre itinéraire à chaque vie
+        for (uint32& next : _buffNext)
+            next = 0;
+    }
+
     void StopAll(Player* me)
     {
         _move = MOVE_NONE;
         _route.clear();
         if (me->IsInWorld() && me->GetVictim())
             me->AttackStop();
+    }
+
+    // Arrêt sur place
+    void Hold(Player* me)
+    {
+        if (_move != MOVE_NONE || !me->movespline->Finalized())
+        {
+            me->GetMotionMaster()->Clear();
+            me->StopMoving();
+        }
+        _move = MOVE_NONE;
+        _route.clear();
     }
 
     // --- mort ---------------------------------------------------------------------------------------------
@@ -620,7 +814,7 @@ private:
         if (!_deadSince)
         {
             _deadSince = _now;
-            _seed = urand(1, 100000);   // autre itinéraire à la prochaine vie
+            NewLife();
         }
 
         if (!me->HasFlag(PLAYER_FLAGS, PLAYER_FLAGS_GHOST))
@@ -651,23 +845,149 @@ private:
         }
     }
 
-    // --- préparation --------------------------------------------------------------------------------------
-    void Prepare(Player* me)
-    {
-        if (!me->HasAura(SPELL_BATTLE_STANCE))
-            TryCast(me, me, SPELL_BATTLE_STANCE);
-        if (!me->HasAura(SPELL_BATTLE_SHOUT))
-            TryCast(me, me, SPELL_BATTLE_SHOUT);
-    }
-
-    static bool TryCast(Player* me, Unit* target, uint32 spellId)
+    // --- sorts --------------------------------------------------------------------------------------------
+    // Vrai = sort lancé, ou bot en train de s'arrêter pour le lancer.
+    // instant : procuré par un effet qui rend l'incantation immédiate.
+    bool TryCast(Player* me, Unit* target, uint32 spellId, bool instant = false)
     {
         SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId);
-        if (!spellInfo || !me->HasSpell(spellId))
+        if (!spellInfo || !target || !me->HasSpell(spellId))
             return false;
         if (!me->GetSpellHistory()->IsReady(spellInfo) || me->GetSpellHistory()->HasGlobalCooldown(spellInfo))
             return false;
+
+        if (spellInfo->PowerType < MAX_POWERS && spellInfo->PowerType != POWER_HOLY_POWER
+            && spellInfo->CalcPowerCost(me, spellInfo->GetSchoolMask()) > int32(me->GetPower(PowerType(spellInfo->PowerType))))
+            return false;
+
+        if (target != me)
+        {
+            float const maxRange = spellInfo->GetMaxRange(!me->IsValidAttackTarget(target), me);
+            if (maxRange > 5.0f)
+            {
+                float const distance = me->GetDistance(target);
+                if (distance > maxRange || distance < spellInfo->GetMinRange())
+                    return false;
+            }
+            else if (maxRange > 0.0f && !me->IsWithinMeleeRange(target))
+                return false;
+            if (!me->IsWithinLOSInMap(target))
+                return false;
+        }
+
+        bool const moving = !me->movespline->Finalized();
+        if (!instant && (spellInfo->CalcCastTime() > 0 || spellInfo->IsChanneled()))
+        {
+            if (!_canStop)
+                return false;
+            if (moving || _move != MOVE_NONE)
+            {
+                Hold(me);
+                return true;            // incantation au tour suivant, à l'arrêt
+            }
+        }
+
+        if (target != me && !me->HasInArc(float(M_PI) * 0.9f, target))
+        {
+            if (moving)
+                return false;
+            me->SetFacingToObject(target);
+            me->SetOrientation(me->GetAngle(target));
+        }
+
         return me->CastSpell(target, spellId, false) == SPELL_CAST_OK;
+    }
+
+    void UseTrinket(Player* me, bool carrying)
+    {
+        if (!_controlledSince)
+            _controlledSince = _now;
+        if (_now - _controlledSince < 1200 || _now < _trinketReady || (!carrying && me->HealthAbovePct(75)))
+            return;
+        _trinketReady = _now + 2 * MINUTE * IN_MILLISECONDS;
+        me->CastSpell(me, SPELL_PVP_TRINKET, true);
+    }
+
+    // Améliorations entretenues hors combat. Interval : délai avant de relancer un sort réussi.
+    struct Buff
+    {
+        uint32 Spell;
+        uint32 Interval;
+    };
+
+    void Prepare(Player* me)
+    {
+        static Buff const warrior[MAX_BUFFS] = { { 2457, 600 }, { 6673, 115 }, { 0, 0 }, { 0, 0 } };
+        static Buff const priest[MAX_BUFFS]  = { { 588, 600 }, { 21562, 1200 }, { 27683, 1200 }, { 0, 0 } };
+        static Buff const mage[MAX_BUFFS]    = { { 7302, 600 }, { 1459, 1200 }, { 11426, 60 }, { 0, 0 } };
+        static Buff const paladin[MAX_BUFFS] = { { 31801, 600 }, { 7294, 600 }, { 19740, 1200 }, { 0, 0 } };
+        static Buff const hunter[MAX_BUFFS]  = { { 13165, 600 }, { 19506, 600 }, { 0, 0 }, { 0, 0 } };
+
+        Buff const* buffs = warrior;
+        switch (me->getClass())
+        {
+            case CLASS_PRIEST:  buffs = priest;  break;
+            case CLASS_MAGE:    buffs = mage;    break;
+            case CLASS_PALADIN: buffs = paladin; break;
+            case CLASS_HUNTER:  buffs = hunter;  break;
+            default: break;
+        }
+
+        for (uint8 i = 0; i < MAX_BUFFS; ++i)
+        {
+            if (!buffs[i].Spell || _now < _buffNext[i])
+                continue;
+            if (me->HasAura(buffs[i].Spell))
+            {
+                _buffNext[i] = _now + 3000;
+                continue;
+            }
+            bool const done = TryCast(me, me, buffs[i].Spell, true);
+            _buffNext[i] = _now + (done ? buffs[i].Interval * IN_MILLISECONDS : 2000);
+            if (done)
+                return;
+        }
+    }
+
+    void ManagePet(Player* me, Unit* enemy)
+    {
+        if (me->getClass() != CLASS_HUNTER && me->getClass() != CLASS_MAGE)
+            return;
+
+        Pet* pet = me->GetPet();
+        if (pet && pet->IsAlive())
+        {
+            if (enemy && pet->GetVictim() != enemy && pet->AI())
+                pet->AI()->AttackStart(enemy);
+            return;
+        }
+
+        if (enemy || me->IsMounted() || _now < _petNext)
+            return;
+        _petNext = _now + 15000;
+        if (me->getClass() == CLASS_MAGE)
+            TryCast(me, me, 31687, true);                               // Élémentaire d'eau
+        else if (!pet)
+            TryCast(me, me, 883, true);                                 // Appel du familier
+        else
+            TryCast(me, me, 982);                                       // Ressusciter le familier
+    }
+
+    bool TryMount(Player* me, Unit* enemy, bool carrying, float toGoal)
+    {
+        if (me->IsMounted() || enemy || carrying || toGoal < 70.0f || me->IsInCombat() || !me->IsOutdoors() || _now < _mountNext)
+            return false;
+
+        uint32 const mount = me->GetTeam() == HORDE ? SPELL_MOUNT_HORDE : SPELL_MOUNT_ALLIANCE;
+        if (_move != MOVE_NONE || !me->movespline->Finalized())
+        {
+            if (!me->HasSpell(mount))
+                return false;
+            Hold(me);
+            return true;
+        }
+        _mountNext = _now + 8000;
+        return TryCast(me, me, mount);
     }
 
     // --- drapeaux -----------------------------------------------------------------------------------------
@@ -681,10 +1001,13 @@ private:
     static void Click(Player* me, ObjectGuid guid)
     {
         if (GameObject* flag = me->GetGameObjectIfCanInteractWith(guid))
+        {
+            me->RemoveAurasByType(SPELL_AURA_MOUNTED);
             flag->Use(me);
+        }
     }
 
-    static void UseFlags(Player* me, BattlegroundWS* bg, uint8 mine, uint8 theirs)
+    void UseFlags(Player* me, BattlegroundWS* bg, uint8 mine, uint8 theirs)
     {
         NavNode const pos = ToNode(*me);
 
@@ -694,20 +1017,54 @@ private:
             if (Dist(pos, FlagStand[mine]) < 6.0f)
                 bg->HandleAreaTrigger(me, FlagTrigger[mine]);
         }
+        else if (_info->Healer)
+        {
+            // le soigneur laisse le drapeau adverse aux autres
+        }
         else if (bg->GetFlagState(TeamId[theirs]) == BG_WS_FLAG_STATE_ON_BASE)
         {
             if (Dist(pos, FlagStand[theirs]) < 5.0f)
                 Click(me, bg->BgObjects[theirs == TEAM_ALLIANCE ? BG_WS_OBJECT_A_FLAG : BG_WS_OBJECT_H_FLAG]);
         }
-        else if (GameObject* flag = DroppedFlag(me, bg, theirs))
+        else if (GameObject* theirFlag = DroppedFlag(me, bg, theirs))
         {
-            if (me->IsWithinDistInMap(flag, 5.0f))
-                Click(me, flag->GetGUID());
+            if (me->IsWithinDistInMap(theirFlag, 5.0f))
+                Click(me, theirFlag->GetGUID());
         }
 
-        if (GameObject* flag = DroppedFlag(me, bg, mine))
-            if (me->IsWithinDistInMap(flag, 5.0f))
-                Click(me, flag->GetGUID());
+        if (GameObject* myFlag = DroppedFlag(me, bg, mine))
+            if (me->IsWithinDistInMap(myFlag, 5.0f))
+                Click(me, myFlag->GetGUID());
+    }
+
+    static Player* FindInBattleground(Player* me, ObjectGuid guid)
+    {
+        Player* player = guid ? ObjectAccessor::FindPlayer(guid) : nullptr;
+        return player && player->IsInWorld() && player->GetMap() == me->GetMap() ? player : nullptr;
+    }
+
+    // Allié à accompagner pour le soigneur : le plus proche qui ne garde pas la base
+    static Player* FindEscort(Player* me, BattlegroundWS* bg, uint8 mine)
+    {
+        Player* best = nullptr;
+        float bestDist = 1000.0f;
+        for (auto const& itr : bg->GetPlayers())
+        {
+            if (itr.second.Team != TeamId[mine] || itr.first == me->GetGUID())
+                continue;
+            Player* ally = FindInBattleground(me, itr.first);
+            if (!ally || !ally->IsAlive())
+                continue;
+            if (ally->GetSession()->IsBot() && (ClassInfoFor(ally->getClass()).Defender || ClassInfoFor(ally->getClass()).Healer))
+                continue;
+            float const distance = me->GetDistance(ally);
+            if (distance < bestDist)
+            {
+                bestDist = distance;
+                best = ally;
+            }
+        }
+        return best;
     }
 
     Objective ChooseObjective(Player* me, BattlegroundWS* bg, uint8 mine, uint8 theirs, bool carrying)
@@ -715,21 +1072,20 @@ private:
         NavNode const pos = ToNode(*me);
         uint8 const myFlag = bg->GetFlagState(TeamId[mine]);
         uint8 const theirFlag = bg->GetFlagState(TeamId[theirs]);
+        float const spacing = 5.0f + float(_seed % 8);         // ne pas s'empiler au même endroit
 
-        Player* enemyCarrier = nullptr;
-        if (myFlag == BG_WS_FLAG_STATE_ON_PLAYER)
-            enemyCarrier = ObjectAccessor::FindPlayer(bg->GetFlagPickerGUID(mine));
-        if (enemyCarrier && (!enemyCarrier->IsInWorld() || enemyCarrier->GetMap() != me->GetMap()))
-            enemyCarrier = nullptr;
+        Player* enemyCarrier = myFlag == BG_WS_FLAG_STATE_ON_PLAYER ? FindInBattleground(me, bg->GetFlagPickerGUID(mine)) : nullptr;
+        Player* allyCarrier = theirFlag == BG_WS_FLAG_STATE_ON_PLAYER ? FindInBattleground(me, bg->GetFlagPickerGUID(theirs)) : nullptr;
 
         if (carrying)
         {
-            // les deux drapeaux sont pris : attendre 30 s à la base, puis aller chercher le porteur ennemi
+            // les deux drapeaux sont pris : attendre à la base, puis aller chercher le porteur ennemi si personne ne peut le faire
             if (enemyCarrier && Dist(pos, FlagStand[mine]) < 20.0f && !_waitSince)
                 _waitSince = _now;
             if (!enemyCarrier)
                 _waitSince = 0;
-            if (enemyCarrier && _waitSince && _now - _waitSince > 30000)
+            uint32 const patience = bg->GetPlayersCountByTeam(TeamId[mine]) > 1 ? 120000 : 30000;
+            if (enemyCarrier && _waitSince && _now - _waitSince > patience)
                 return { "porte le drapeau, chasse le porteur ennemi", ToNode(*enemyCarrier), 2.0f, false };
             if (GameObject* flag = DroppedFlag(me, bg, mine))
                 if (Dist(pos, ToNode(*flag)) < 40.0f)
@@ -740,6 +1096,29 @@ private:
 
         GameObject* const myDropped = DroppedFlag(me, bg, mine);
         GameObject* const theirDropped = DroppedFlag(me, bg, theirs);
+
+        if (_info->Healer)
+        {
+            if (myDropped && Dist(pos, ToNode(*myDropped)) < 25.0f)
+                return { "rend son drapeau", ToNode(*myDropped), 1.0f, true };
+            if (allyCarrier)
+                return { "soigne le porteur allié", ToNode(*allyCarrier), 12.0f, false };
+            if (Player* ally = FindEscort(me, bg, mine))
+                return { "accompagne un allié", ToNode(*ally), 14.0f, false };
+            return { "soigne à sa base", FlagStand[mine], spacing, false };
+        }
+
+        if (_info->Defender)
+        {
+            if (myDropped)
+                return { "rend son drapeau", ToNode(*myDropped), 1.0f, true };
+            if (enemyCarrier)
+                return { "chasse le porteur ennemi", ToNode(*enemyCarrier), 2.0f, false };
+            if (theirDropped && Dist(pos, ToNode(*theirDropped)) < 60.0f)
+                return { "ramasse le drapeau au sol", ToNode(*theirDropped), 1.0f, true };
+            return { "défend sa base", FlagStand[mine], spacing, false };
+        }
+
         if (myDropped && (!theirDropped || Dist(pos, ToNode(*myDropped)) < Dist(pos, ToNode(*theirDropped))))
             return { "rend son drapeau", ToNode(*myDropped), 1.0f, true };
         if (theirDropped)
@@ -747,30 +1126,81 @@ private:
 
         if (theirFlag == BG_WS_FLAG_STATE_ON_PLAYER)
         {
-            if (enemyCarrier)
+            if (enemyCarrier && (!allyCarrier || me->getClass() == CLASS_WARRIOR || Dist(pos, ToNode(*enemyCarrier)) < 60.0f))
                 return { "chasse le porteur ennemi", ToNode(*enemyCarrier), 2.0f, false };
-            Player* ally = ObjectAccessor::FindPlayer(bg->GetFlagPickerGUID(theirs));
-            if (ally && ally->IsInWorld() && ally->GetMap() == me->GetMap())
-                return { "escorte le porteur allié", ToNode(*ally), 12.0f, false };
-            return { "défend sa base", FlagStand[mine], 10.0f, false };
+            if (allyCarrier)
+                return { "escorte le porteur allié", ToNode(*allyCarrier), spacing, false };
+            return { "défend sa base", FlagStand[mine], spacing, false };
         }
 
         return { "va prendre le drapeau", FlagStand[theirs], 1.0f, theirFlag == BG_WS_FLAG_STATE_ON_BASE };
     }
 
+    static float ManaPct(Player* me)
+    {
+        int32 const maximum = me->GetMaxPower(POWER_MANA);
+        return maximum > 0 ? 100.0f * float(me->GetPower(POWER_MANA)) / float(maximum) : 0.0f;
+    }
+
+    // --- soins --------------------------------------------------------------------------------------------
+    bool Heal(Player* me, BattlegroundWS* bg, uint8 mine, uint8 theirs, Player* enemy)
+    {
+        ObjectGuid const carrier = bg->GetFlagPickerGUID(theirs);
+        Player* hurt = nullptr;
+        float lowest = 90.0f;
+        for (auto const& itr : bg->GetPlayers())
+        {
+            if (itr.second.Team != TeamId[mine])
+                continue;
+            Player* ally = FindInBattleground(me, itr.first);
+            if (!ally || !ally->IsAlive() || !me->IsWithinDistInMap(ally, 38.0f) || (ally != me && !me->IsWithinLOSInMap(ally)))
+                continue;
+            float const health = ally->GetHealthPct() - (itr.first == carrier ? 15.0f : 0.0f);
+            if (health < lowest)
+            {
+                lowest = health;
+                hurt = ally;
+            }
+        }
+
+        if (enemy && me->IsWithinDistInMap(enemy, 8.0f) && me->HealthBelowPct(60) && TryCast(me, me, 8122))     // Cri psychique
+            return true;
+        if (enemy && ManaPct(me) < 45.0f && TryCast(me, enemy, 34433))                          // Ombrefiel
+            return true;
+        if (!hurt)
+            return false;
+
+        if (lowest < 35.0f && TryCast(me, hurt, 47788))                                                         // Esprit gardien
+            return true;
+        if (lowest < 65.0f && !hurt->HasAura(6788) && TryCast(me, hurt, 17))                                    // Mot de pouvoir : Bouclier
+            return true;
+        if (!hurt->HasAura(139, me->GetGUID()) && TryCast(me, hurt, 139))                                       // Rénovation
+            return true;
+        if (lowest < 85.0f && TryCast(me, hurt, 33076))                                                         // Prière de guérison
+            return true;
+        if (lowest < 80.0f && TryCast(me, hurt, 34861))                                                         // Cercle de soins
+            return true;
+        if (lowest < 60.0f && TryCast(me, hurt, 2061))                                                          // Soins rapides
+            return true;
+        if (lowest < 75.0f && TryCast(me, hurt, 2060))                                                          // Soins supérieurs
+            return true;
+        return lowest < 85.0f && TryCast(me, hurt, 2050);                                                       // Soins
+    }
+
     // --- combat -------------------------------------------------------------------------------------------
-    bool CanFight(Player* me, Player* enemy, float range) const
+    static bool CanFight(Player* me, Player* enemy, float range)
     {
         return enemy && enemy->IsInWorld() && enemy->IsAlive() && enemy->GetMap() == me->GetMap()
             && me->IsWithinDistInMap(enemy, range) && me->IsValidAttackTarget(enemy) && me->CanSeeOrDetect(enemy)
             && me->IsWithinLOSInMap(enemy);
     }
 
-    Unit* ChooseEnemy(Player* me, BattlegroundWS* bg, uint8 mine, uint8 theirs)
+    Player* ChooseEnemy(Player* me, BattlegroundWS* bg, uint8 mine, uint8 theirs)
     {
         if (_now > _ignoreUntil)
             _ignored.Clear();
 
+        float const engage = _info->Range > 0.0f ? _info->Range + 5.0f : 25.0f;
         Player* best = nullptr;
         float bestScore = 1000.0f;
         for (auto const& itr : bg->GetPlayers())
@@ -780,9 +1210,10 @@ private:
             Player* enemy = ObjectAccessor::FindPlayer(itr.first);
             bool const carrier = bg->GetFlagPickerGUID(mine) == itr.first;
             bool const current = enemy && me->GetVictim() == enemy;
-            if (!CanFight(me, enemy, carrier || current ? 40.0f : 25.0f))
+            if (!CanFight(me, enemy, carrier || current ? std::max(engage, 40.0f) : engage))
                 continue;
-            float const score = me->GetDistance(enemy) - (carrier ? 30.0f : 0.0f) - (current ? 8.0f : 0.0f);
+            float const score = me->GetDistance(enemy) - (carrier ? 30.0f : 0.0f) - (current ? 8.0f : 0.0f)
+                + enemy->GetHealthPct() * 0.1f;
             if (score < bestScore)
             {
                 bestScore = score;
@@ -792,55 +1223,201 @@ private:
         return best;
     }
 
-    void Attack(Player* me, Unit* enemy, bool fight)
+    // Survie. Les immunités font lâcher le drapeau : jamais en le portant.
+    bool Defend(Player* me, Player* enemy, bool carrying)
     {
-        // en fuite avec le drapeau : ne frapper que ce qui est au contact
-        if (!fight && !me->IsWithinMeleeRange(enemy))
+        bool const inMelee = me->IsWithinDistInMap(enemy, 8.0f);
+        switch (me->getClass())
+        {
+            case CLASS_WARRIOR:
+                return me->HealthBelowPct(40) && TryCast(me, me, 55694);            // Régénération enragée
+            case CLASS_PALADIN:
+                if (!carrying && me->HealthBelowPct(20) && TryCast(me, me, 642))    // Bouclier divin
+                    return true;
+                if (me->HealthBelowPct(45) && me->GetPower(POWER_HOLY_POWER) >= 2 && TryCast(me, me, 85673))    // Mot de gloire
+                    return true;
+                return (me->HasAuraType(SPELL_AURA_MOD_ROOT) || (carrying && me->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED)))
+                    && TryCast(me, me, 1044);                                       // Main de liberté
+            case CLASS_MAGE:
+                if (!carrying && me->HealthBelowPct(20) && TryCast(me, me, 45438))  // Bloc de glace
+                    return true;
+                if (!me->HasAura(11426) && TryCast(me, me, 11426))                  // Barrière de glace
+                    return true;
+                return inMelee && !enemy->HasAuraType(SPELL_AURA_MOD_ROOT) && TryCast(me, me, 122);             // Nova de givre
+            case CLASS_HUNTER:
+                return me->HealthBelowPct(30) && TryCast(me, me, 19263);            // Dissuasion
+            case CLASS_PRIEST:
+                return me->HealthBelowPct(70) && !me->HasAura(6788) && TryCast(me, me, 17);
+            default:
+                return false;
+        }
+    }
+
+    // Vrai = le bot incante ou s'arrête pour incanter : ne pas bouger ce tour-ci
+    bool Offense(Player* me, Player* enemy, bool fight)
+    {
+        bool const melee = _info->Range <= 0.0f;
+
+        // en fuite avec le drapeau, un combattant de mêlée ne frappe que ce qui est au contact
+        if (melee && !fight && !me->IsWithinMeleeRange(enemy))
         {
             if (me->GetVictim())
                 me->AttackStop();
-            return;
+            return false;
         }
 
         if (me->GetVictim() != enemy)
         {
+            me->InterruptSpell(CURRENT_AUTOREPEAT_SPELL);           // le tir automatique visait l'ancienne cible
             me->SetSelection(enemy->GetGUID());
-            me->Attack(enemy, true);
+            me->Attack(enemy, melee);
         }
 
+        if (melee && me->IsWithinMeleeRange(enemy) && fight && me->movespline->Finalized() && !me->HasInArc(float(M_PI) * 0.6f, enemy))
+            me->SetFacingToObject(enemy);
+
+        switch (me->getClass())
+        {
+            case CLASS_WARRIOR: Warrior(me, enemy, fight); return false;
+            case CLASS_PALADIN: Paladin(me, enemy);        return false;
+            case CLASS_MAGE:    return Mage(me, enemy);
+            case CLASS_HUNTER:  return Hunter(me, enemy);
+            case CLASS_PRIEST:  return Priest(me, enemy);
+            default:            return false;
+        }
+    }
+
+    void Warrior(Player* me, Player* enemy, bool fight)
+    {
         if (!me->IsWithinMeleeRange(enemy))
         {
             if (fight)
-                TryCast(me, enemy, SPELL_CHARGE);
+                TryCast(me, enemy, 100);                                            // Charge
             return;
-        }
-
-        if (!me->HasInArc(float(M_PI), enemy))
-        {
-            if (!fight)
-                return;
-            if (me->movespline->Finalized())
-                me->SetFacingToObject(enemy);
         }
 
         if (enemy->IsNonMeleeSpellCast(false))
-            TryCast(me, enemy, SPELL_PUMMEL);
+            TryCast(me, enemy, 6552);                                               // Volée de coups
         if (me->GetPower(POWER_RAGE) >= 700)
-            TryCast(me, enemy, SPELL_HEROIC_STRIKE);
+            TryCast(me, enemy, 78);                                                 // Frappe héroïque
 
-        if (me->HealthBelowPct(80) && TryCast(me, enemy, SPELL_VICTORY_RUSH))
+        if (me->HealthBelowPct(80) && TryCast(me, enemy, 34428))                    // Ivresse de la victoire
             return;
-        if (!enemy->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED) && TryCast(me, enemy, SPELL_HAMSTRING))
+        if (!enemy->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED) && TryCast(me, enemy, 1715))     // Brise-genou
             return;
-        if (enemy->HealthBelowPct(20) && TryCast(me, enemy, SPELL_EXECUTE))
+        if (enemy->HealthBelowPct(20) && TryCast(me, enemy, 5308))                  // Exécution
             return;
-        if (!enemy->HasAura(SPELL_REND, me->GetGUID()) && TryCast(me, enemy, SPELL_REND))
+        if (!enemy->HasAura(94009, me->GetGUID()) && TryCast(me, enemy, 772))       // Pourfendre
             return;
-        if (TryCast(me, enemy, SPELL_COLOSSUS_SMASH))
+        if (TryCast(me, enemy, 86346))                                              // Frappe du colosse
             return;
-        if (TryCast(me, enemy, SPELL_MORTAL_STRIKE))
+        if (TryCast(me, enemy, 12294))                                              // Frappe mortelle
             return;
-        TryCast(me, enemy, SPELL_OVERPOWER);
+        TryCast(me, enemy, 7384);                                                   // Fulgurance
+    }
+
+    void Paladin(Player* me, Player* enemy)
+    {
+        if (enemy->IsNonMeleeSpellCast(false))
+            TryCast(me, enemy, 96231);                                              // Réprimandes
+
+        if (me->IsWithinMeleeRange(enemy) && enemy->HealthAbovePct(50))
+            TryCast(me, me, 31884);                                                 // Courroux vengeur
+        if (enemy->HealthBelowPct(70) && TryCast(me, enemy, 853))                   // Marteau de la justice
+            return;
+        if (me->GetPower(POWER_HOLY_POWER) >= 3 && TryCast(me, enemy, 85256))       // Verdict du templier
+            return;
+        if (TryCast(me, enemy, 35395))                                              // Frappe du croisé
+            return;
+        if (enemy->HealthBelowPct(20) && TryCast(me, enemy, 24275))                 // Marteau de courroux
+            return;
+        if (me->HasAura(59578) && TryCast(me, enemy, 879, true))                    // Exorcisme (Art de la guerre)
+            return;
+        TryCast(me, enemy, 20271);                                                  // Jugement
+    }
+
+    bool Mage(Player* me, Player* enemy)
+    {
+        if (enemy->IsNonMeleeSpellCast(false))
+            TryCast(me, enemy, 2139);                                               // Contresort
+        TryCast(me, me, 12472);                                                     // Veines glaciales
+
+        if (me->HasAura(44544))                                                     // Doigts de givre
+        {
+            if (TryCast(me, enemy, 44572) || TryCast(me, enemy, 30455))             // Congélation, Javelot de glace
+                return false;
+        }
+        if (me->HasAura(57761) && TryCast(me, enemy, 44614, true))                  // Éclair de givrefeu (Gel mental)
+            return false;
+        if (me->IsWithinDistInMap(enemy, 8.0f) && TryCast(me, enemy, 120))          // Cône de froid
+            return false;
+        if (_canStop && TryCast(me, enemy, 116))                                    // Éclair de givre
+            return true;
+        if (!_canStop)
+            TryCast(me, enemy, 30455);
+        return false;
+    }
+
+    bool Hunter(Player* me, Player* enemy)
+    {
+        if (me->IsWithinMeleeRange(enemy))
+        {
+            if (!enemy->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED))
+                TryCast(me, enemy, 2974);                                           // Coupure d'ailes
+            TryCast(me, enemy, 2973);                                               // Attaque du raptor
+            return false;
+        }
+
+        if (!me->GetCurrentSpell(CURRENT_AUTOREPEAT_SPELL))
+            TryCast(me, enemy, 75, true);                                           // Tir automatique
+        if (enemy->IsNonMeleeSpellCast(false))
+            TryCast(me, enemy, 34490);                                              // Flèche-bâillon
+
+        if (!enemy->HasAura(1130) && TryCast(me, enemy, 1130))                      // Marque du chasseur
+            return false;
+        if (enemy->HealthBelowPct(20) && TryCast(me, enemy, 53351))                 // Tir mortel
+            return false;
+        if (!enemy->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED) && TryCast(me, enemy, 5116))     // Trait de choc
+            return false;
+        if (!enemy->HasAura(1978, me->GetGUID()) && TryCast(me, enemy, 1978))       // Morsure de serpent
+            return false;
+        if (TryCast(me, enemy, 53209))                                              // Tir de la chimère
+            return false;
+        TryCast(me, me, 3045);                                                      // Tir rapide
+        if (me->GetPower(POWER_FOCUS) >= 65 && TryCast(me, enemy, 3044))            // Tir des arcanes
+            return false;
+        return _canStop && TryCast(me, enemy, 56641);                               // Tir assuré
+    }
+
+    bool Priest(Player* me, Player* enemy)
+    {
+        if (ManaPct(me) < 60.0f)
+            return false;
+        if (!enemy->HasAura(589, me->GetGUID()) && TryCast(me, enemy, 589))         // Mot de l'ombre : Douleur
+            return false;
+        return _canStop && (TryCast(me, enemy, 14914) || TryCast(me, enemy, 585));  // Flammes sacrées, Châtiment
+    }
+
+    // Mage et chasseur : prendre un peu de distance
+    bool StepBack(Player* me, Player* enemy)
+    {
+        if (_now < _retreatNext || !me->IsWithinDistInMap(enemy, 7.0f) || me->HasUnitState(UNIT_STATE_ROOT))
+            return false;
+        if (!enemy->HasAuraType(SPELL_AURA_MOD_ROOT) && !enemy->HasAuraType(SPELL_AURA_MOD_DECREASE_SPEED) && !enemy->HasAuraType(SPELL_AURA_MOD_STUN))
+            return false;
+
+        Position const away = me->GetFirstCollisionPosition(13.0f, Position::NormalizeOrientation(enemy->GetAngle(me) - me->GetOrientation()));
+        if (std::fabs(away.GetPositionZ() - me->GetPositionZ()) > 4.0f || me->GetExactDist(&away) < 5.0f)
+        {
+            _retreatNext = _now + 3000;
+            return false;
+        }
+        _retreatUntil = _now + 1900;
+        _retreatNext = _now + 7000;
+        _move = MOVE_NONE;
+        _route.clear();
+        me->GetMotionMaster()->MovePoint(0, away.GetPositionX(), away.GetPositionY(), away.GetPositionZ(), true);
+        return true;
     }
 
     void Chase(Player* me, Unit* enemy)
@@ -953,6 +1530,9 @@ private:
             me->GetMotionMaster()->MovePoint(0, target.x, target.y, target.z, generatePath);
     }
 
+    static constexpr uint8 MAX_BUFFS = 4;
+
+    BotClass const* _info = &Classes[0];
     MoveMode _move = MOVE_NONE;
     std::vector<NavNode> _route;
     size_t _routeIndex = 0;
@@ -966,21 +1546,30 @@ private:
     uint32 _waitSince = 0;
     uint32 _chaseSince = 0;
     uint32 _ignoreUntil = 0;
+    uint32 _controlledSince = 0;
+    uint32 _trinketReady = 0;
+    uint32 _retreatUntil = 0;
+    uint32 _retreatNext = 0;
+    uint32 _mountNext = 0;
+    uint32 _petNext = 0;
+    uint32 _startDelay = 0;
+    uint32 _buffNext[MAX_BUFFS] = { };
+    bool _canStop = true;
     ObjectGuid _chased;
     ObjectGuid _ignored;
     char const* _goal = "attend";
 };
 
 // ---------------------------------------------------------------------------------------------------------
-// Création des personnages
+// Un compte = un bot connecté au plus. Chaque compte a un personnage par faction, de la même classe.
 // ---------------------------------------------------------------------------------------------------------
 struct BotCreateInfo : public CharacterCreateInfo
 {
-    BotCreateInfo(std::string const& name, uint8 race)
+    BotCreateInfo(std::string const& name, uint8 race, uint8 classId)
     {
         Name = name;
         Race = race;
-        Class = CLASS_WARRIOR;
+        Class = classId;
         Gender = GENDER_MALE;
     }
 };
@@ -992,31 +1581,60 @@ struct BotCharacter
     uint32 Level = 0;
 };
 
-// ---------------------------------------------------------------------------------------------------------
-// Gestionnaire : connexion, entrée et sortie du champ de bataille
-// ---------------------------------------------------------------------------------------------------------
-class Manager
+enum BotState { BOT_OFFLINE, BOT_CONNECTING, BOT_ENTERING, BOT_PLAYING, BOT_LEAVING };
+
+static bool IsWarsong(Battleground const* bg)
+{
+    return bg && !bg->isArena() && !bg->isRated() && bg->GetMapId() == WARSONG_MAP
+        && bg->GetMinLevel() <= BOT_LEVEL && bg->GetMaxLevel() >= BOT_LEVEL;
+}
+
+static uint32 RealPlayers(Battleground const* bg)
+{
+    uint32 count = 0;
+    for (auto const& itr : bg->GetPlayers())
+        if (Player* player = ObjectAccessor::FindConnectedPlayer(itr.first))
+            if (!player->GetSession()->IsBot())
+                ++count;
+    return count;
+}
+
+class Bot
 {
 public:
-    static Manager* instance()
+    explicit Bot(uint32 index) : _accountName("AZBOT" + std::to_string(index + 1)), _info(Classes[index % ClassCount]), _nameOffset(index / ClassCount) { }
+
+    BotClass const& Info() const { return _info; }
+    BotState State() const { return _state; }
+    uint8 Team() const { return _team; }
+    uint32 Instance() const { return _instance; }
+    BotCharacter const& Character(uint8 team) const { return _characters[team]; }
+    char const* Goal() const { return _brain.Goal(); }
+
+    // place réservée dans ce champ de bataille
+    bool IsAssignedTo(uint32 instance, uint8 team) const
     {
-        static Manager instance;
-        return &instance;
+        return (_state == BOT_CONNECTING || _state == BOT_ENTERING || _state == BOT_PLAYING) && !_mustQuit && _instance == instance && _team == team;
     }
 
-    void LoadConfig()
+    // compté dans les invités du champ de bataille
+    bool IsInside(uint32 instance, uint8 team) const
     {
-        _auto = sConfigMgr->GetBoolDefault("Azimov.Bots.Actif", true);
-        _delay = uint32(std::max(0, sConfigMgr->GetIntDefault("Azimov.Bots.Delai", 20))) * IN_MILLISECONDS;
+        return _counted && _instance == instance && _team == team;
     }
 
-    bool ToggleAuto() { return _auto = !_auto; }
+    bool IsAvailable(uint8 team) const
+    {
+        return _state == BOT_OFFLINE && _account && _stateTime >= _retryDelay && _characters[team].Guid && !sWorld->FindSession(_account);
+    }
+
+    void Quit() { _mustQuit = true; }
 
     void LoadCharacters()
     {
         _characters[TEAM_ALLIANCE] = BotCharacter();
         _characters[TEAM_HORDE] = BotCharacter();
-        _account = AccountMgr::GetId(ACCOUNT_NAME);
+        _account = AccountMgr::GetId(_accountName);
         if (!_account)
             return;
 
@@ -1034,115 +1652,85 @@ public:
         } while (result->NextRow());
     }
 
-    void Create(ChatHandler* handler)
+    // nombre de personnages créés, -1 en cas d'échec
+    int32 Create()
     {
-        if (_state != STATE_OFFLINE || (_account && sWorld->FindSession(_account)))
-        {
-            handler->SendSysMessage("Le compte du bot est connecté : réessayez quand il sera parti.");
-            return;
-        }
+        if (_state != BOT_OFFLINE || (_account && sWorld->FindSession(_account)))
+            return -1;
 
         if (!_account)
         {
             std::string password;
             for (uint8 i = 0; i < 16; ++i)
                 password += "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"[urand(0, 31)];
-            if (AccountMgr::instance()->CreateAccount(ACCOUNT_NAME, password) != AccountOpResult::AOR_OK)
-            {
-                handler->SendSysMessage("Impossible de créer le compte AZBOT1.");
-                return;
-            }
+            if (AccountMgr::instance()->CreateAccount(_accountName, password) != AccountOpResult::AOR_OK)
+                return -1;
             LoadCharacters();
+            if (!_account)
+                return -1;
         }
 
-        static char const* const names[2][4] =
-        {
-            { "Botalric", "Bothadrien", "Botgaranth", "Botlucian" },
-            { "Botgrum", "Botkarg", "Botrokmar", "Botzugor" }
-        };
-        uint8 const races[2] = { RACE_HUMAN, RACE_ORC };
-
+        int32 created = 0;
         for (uint8 team = TEAM_ALLIANCE; team <= TEAM_HORDE; ++team)
         {
             if (_characters[team].Guid)
-            {
-                handler->PSendSysMessage("Déjà créé : %s.", _characters[team].Name.c_str());
                 continue;
-            }
 
             char const* name = nullptr;
-            for (char const* candidate : names[team])
+            for (uint32 i = 0; i < 4 && !name; ++i)
+            {
+                char const* candidate = _info.Names[team][(i + _nameOffset) % 4];
                 if (!sCharacterCache->GetCharacterCacheByName(candidate))
-                {
                     name = candidate;
-                    break;
-                }
-
-            if (name && CreateCharacter(name, races[team]))
-                handler->PSendSysMessage("Créé : %s.", name);
-            else
-                handler->SendSysMessage("Échec de la création d'un personnage (voir le journal du serveur).");
+            }
+            if (!name || !CreateCharacter(name, team))
+                return -1;
+            ++created;
         }
-
-        handler->SendSysMessage("Niveau 85, talents et équipement seront donnés à la première connexion du bot.");
+        return created;
     }
 
-    void Remove(ChatHandler* handler)
+    void Assign(uint32 instance, uint8 team)
     {
-        if (_state == STATE_OFFLINE)
-        {
-            handler->SendSysMessage("Le bot n'est pas connecté.");
-            return;
-        }
-        _mustQuit = true;
-        _auto = false;
-        handler->SendSysMessage("Le bot se retire. Arrivée automatique coupée (.azbot auto pour la remettre).");
+        _retryDelay = 5 * IN_MILLISECONDS;
+        _team = team;
+        _mustQuit = false;
+        _prepared = false;
+        _counted = false;
+        _instance = instance;
+        sWorld->AddSession(NewSession());
+        SetState(BOT_CONNECTING);
     }
 
-    void Status(ChatHandler* handler)
+    Player* GetPlayer() const
     {
-        static char const* const states[] = { "déconnecté", "connexion en cours", "entre dans le Goulet", "dans le Goulet", "repart" };
-        handler->PSendSysMessage("Arrivée automatique : %s. Bot : %s.", _auto ? "oui" : "non", states[_state]);
-
-        for (BotCharacter const& character : _characters)
-            if (character.Guid)
-                handler->PSendSysMessage("- %s, niveau %u", character.Name.c_str(), character.Level);
-        if (!_characters[TEAM_ALLIANCE].Guid && !_characters[TEAM_HORDE].Guid)
-            handler->SendSysMessage("Aucun personnage : .azbot creer");
-
-        if (Player* bot = GetBot())
-            if (bot->IsInWorld())
-                handler->PSendSysMessage("%s : %s, vie %u %%, objets niveau %.0f, position %.0f %.0f %.0f (carte %u)", bot->GetName().c_str(),
-                    _brain.Goal(), uint32(bot->GetHealthPct()), bot->GetAverageItemLevel(),
-                    bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ(), bot->GetMapId());
+        WorldSession* session = GetSession();
+        return session ? session->GetPlayer() : nullptr;
     }
 
     void Update(uint32 diff)
     {
-        _timer += diff;
-        if (_timer < THINK_INTERVAL)
-            return;
-        _elapsed = _timer;
-        _timer = 0;
-        _stateTime += _elapsed;
-
+        _stateTime += diff;
         switch (_state)
         {
-            case STATE_OFFLINE:    UpdateOffline();    break;
-            case STATE_CONNECTING: UpdateConnecting(); break;
-            case STATE_ENTERING:   UpdateEntering();   break;
-            case STATE_PLAYING:    UpdatePlaying();    break;
-            case STATE_LEAVING:    UpdateLeaving();    break;
+            case BOT_CONNECTING: UpdateConnecting(); break;
+            case BOT_ENTERING:   UpdateEntering();   break;
+            case BOT_PLAYING:    UpdatePlaying();    break;
+            case BOT_LEAVING:    UpdateLeaving();    break;
+            default: break;
         }
     }
 
 private:
-    enum State { STATE_OFFLINE, STATE_CONNECTING, STATE_ENTERING, STATE_PLAYING, STATE_LEAVING };
-
-    void SetState(State state)
+    void SetState(BotState state)
     {
         _state = state;
         _stateTime = 0;
+        if (state == BOT_OFFLINE)
+        {
+            _instance = 0;
+            _counted = false;
+        }
     }
 
     WorldSession* GetSession() const
@@ -1151,24 +1739,18 @@ private:
         return session && session->IsBot() ? session : nullptr;
     }
 
-    Player* GetBot() const
+    WorldSession* NewSession() const
     {
-        WorldSession* session = GetSession();
-        return session ? session->GetPlayer() : nullptr;
-    }
-
-    static WorldSession* NewSession(uint32 account)
-    {
-        WorldSession* session = new WorldSession(account, std::string(ACCOUNT_NAME), nullptr, SEC_PLAYER, uint8(sWorld->getIntConfig(CONFIG_EXPANSION)), 0,
+        WorldSession* session = new WorldSession(_account, std::string(_accountName), nullptr, SEC_PLAYER, uint8(sWorld->getIntConfig(CONFIG_EXPANSION)), 0,
             sWorld->GetDefaultDbcLocale(), 0, false);
         session->SetBot();
         return session;
     }
 
-    bool CreateCharacter(std::string const& name, uint8 race)
+    bool CreateCharacter(std::string const& name, uint8 team)
     {
-        std::unique_ptr<WorldSession> session(NewSession(_account));
-        BotCreateInfo info(name, race);
+        std::unique_ptr<WorldSession> session(NewSession());
+        BotCreateInfo info(name, _info.Races[team], _info.Class);
 
         std::unique_ptr<Player, void(*)(Player*)> player(new Player(session.get()), [](Player* ptr)
         {
@@ -1190,90 +1772,20 @@ private:
         sCharacterCache->AddCharacterCacheEntry(player->GetGUID(), _account, player->GetName(), GENDER_MALE, player->getRace(), player->getClass(), player->getLevel());
 
         // sauvegarde encore en cours : ne pas relire la base
-        BotCharacter& character = _characters[Player::TeamForRace(race) == HORDE ? TEAM_HORDE : TEAM_ALLIANCE];
-        character.Guid = player->GetGUID();
-        character.Name = player->GetName();
-        character.Level = player->getLevel();
+        _characters[team].Guid = player->GetGUID();
+        _characters[team].Name = player->GetName();
+        _characters[team].Level = player->getLevel();
         return true;
-    }
-
-    // --- besoin d'un bot ? --------------------------------------------------------------------------------
-    static bool IsWarsong(Battleground const* bg)
-    {
-        return bg && !bg->isArena() && !bg->isRated() && bg->GetMapId() == 489
-            && bg->GetMinLevel() <= BOT_LEVEL && bg->GetMaxLevel() >= BOT_LEVEL;
-    }
-
-    static uint32 RealPlayers(Battleground const* bg)
-    {
-        uint32 count = 0;
-        for (auto const& itr : bg->GetPlayers())
-            if (Player* player = ObjectAccessor::FindConnectedPlayer(itr.first))
-                if (!player->GetSession()->IsBot())
-                    ++count;
-        return count;
-    }
-
-    // Goulet lancé, avec un vrai joueur, où un camp est en infériorité. team = camp à compléter.
-    Battleground* FindNeed(uint8& team) const
-    {
-        for (auto const& itr : sWorld->GetAllSessions())
-        {
-            WorldSession* session = itr.second;
-            if (!session || session->IsBot())
-                continue;
-            Player* player = session->GetPlayer();
-            if (!player || !player->IsInWorld())
-                continue;
-            Battleground* bg = player->GetBattleground();
-            if (!IsWarsong(bg) || !bg->IsPlayerInBattleground(player->GetGUID()))
-                continue;
-            if (bg->GetStatus() != STATUS_WAIT_JOIN && bg->GetStatus() != STATUS_IN_PROGRESS)
-                continue;
-
-            uint32 const alliance = bg->GetInvitedCount(ALLIANCE), horde = bg->GetInvitedCount(HORDE);
-            if (alliance == horde)
-                continue;
-            team = alliance < horde ? TEAM_ALLIANCE : TEAM_HORDE;
-            if (!_characters[team].Guid)
-                continue;
-            return bg;
-        }
-        return nullptr;
-    }
-
-    // --- états --------------------------------------------------------------------------------------------
-    void UpdateOffline()
-    {
-        uint8 team = TEAM_ALLIANCE;
-        if (!_auto || !_account || _stateTime < _retryDelay || sWorld->FindSession(_account) || !FindNeed(team))
-        {
-            _needTime = 0;
-            return;
-        }
-
-        _needTime += _elapsed;
-        if (_needTime < _delay)
-            return;
-
-        _needTime = 0;
-        _retryDelay = 5 * IN_MILLISECONDS;
-        _team = team;
-        _mustQuit = false;
-        _prepared = false;
-        _instance = 0;
-        sWorld->AddSession(NewSession(_account));
-        SetState(STATE_CONNECTING);
     }
 
     void Fail(char const* reason)
     {
-        TC_LOG_ERROR("scripts", "Azimov Bots : %s. Nouvel essai dans 1 minute.", reason);
+        TC_LOG_ERROR("scripts", "Azimov Bots : %s, %s. Nouvel essai dans 1 minute.", _accountName.c_str(), reason);
         _retryDelay = MINUTE * IN_MILLISECONDS;
         if (WorldSession* session = GetSession())
             session->KickPlayer();
         LoadCharacters();                                   // personnage supprimé ou jamais enregistré ?
-        SetState(STATE_OFFLINE);
+        SetState(BOT_OFFLINE);
     }
 
     void UpdateConnecting()
@@ -1282,7 +1794,7 @@ private:
         if (!session)
         {
             if (_stateTime > 5 * IN_MILLISECONDS)
-                Fail("session du bot refusée ou fermée");
+                Fail("session refusée ou fermée");
             return;
         }
 
@@ -1310,15 +1822,16 @@ private:
         // encore dans un ancien champ de bataille (arrêt brutal du serveur)
         if (bot->InBattleground())
         {
-            SetState(STATE_LEAVING);
+            SetState(BOT_LEAVING);
             return;
         }
 
-        uint8 team = TEAM_ALLIANCE;
-        Battleground* bg = FindNeed(team);
-        if (_mustQuit || !bg || team != _team)
+        Battleground* bg = sBattlegroundMgr->GetBattleground(_instance, BATTLEGROUND_TYPE_NONE);
+        if (_mustQuit || !IsWarsong(bg) || !RealPlayers(bg)
+            || (bg->GetStatus() != STATUS_WAIT_JOIN && bg->GetStatus() != STATUS_IN_PROGRESS)
+            || bg->GetInvitedCount(TeamId[_team]) >= bg->GetMaxPlayersPerTeam())
         {
-            SetState(STATE_LEAVING);
+            SetState(BOT_LEAVING);
             return;
         }
 
@@ -1339,6 +1852,7 @@ private:
         bot->RemoveAurasDueToSpell(SPELL_DESERTER);
         bot->DurabilityRepairAll(false, 0.0f, false);
         bot->SetFullHealth();
+        bot->SetFullPower(POWER_MANA);
 
         // Même chemin qu'un joueur qui accepte l'invitation, sans passer par la file
         bot->SetBattlegroundEntryPoint();
@@ -1346,61 +1860,52 @@ private:
         bot->AddBattlegroundQueueJoinTime(type, GameTime::GetGameTimeMS());
         bot->SetInviteForBattlegroundQueueType(queue, bg->GetInstanceID());
         bg->IncreaseInvitedCount(team);
+        _counted = true;
         bot->SetBattlegroundId(bg->GetInstanceID(), type);
         bot->SetBGTeam(team);
-        _instance = bg->GetInstanceID();
         sBattlegroundMgr->SendToBattleground(bot, bg->GetInstanceID(), type);
 
-        _brain.Reset();
-        SetState(STATE_ENTERING);
+        _brain.Reset(bot);
+        SetState(BOT_ENTERING);
     }
 
     void UpdateEntering()
     {
-        Player* bot = GetBot();
+        Player* bot = GetPlayer();
         if (!bot)
         {
-            SetState(STATE_OFFLINE);
+            SetState(BOT_OFFLINE);
             return;
         }
 
         Battleground* bg = bot->GetBattleground();
         if (bg && bot->IsInWorld() && !bot->IsBeingTeleported() && bg->IsPlayerInBattleground(bot->GetGUID()))
         {
-            SetState(STATE_PLAYING);
+            SetState(BOT_PLAYING);
             return;
         }
 
         if (!bg || _stateTime > 30 * IN_MILLISECONDS)
-            SetState(STATE_LEAVING);
+            SetState(BOT_LEAVING);
     }
 
     void UpdatePlaying()
     {
-        Player* bot = GetBot();
+        Player* bot = GetPlayer();
         if (!bot)
         {
-            SetState(STATE_OFFLINE);
+            SetState(BOT_OFFLINE);
             return;
         }
 
         Battleground* bg = bot->GetBattleground();
-        if (_mustQuit || !bg || bg->GetInstanceID() != _instance || bg->GetStatus() == STATUS_WAIT_LEAVE || ShouldGiveUpSlot(bg))
+        if (_mustQuit || !bg || bg->GetInstanceID() != _instance || !IsWarsong(bg) || bg->GetStatus() == STATUS_WAIT_LEAVE || !RealPlayers(bg))
         {
-            SetState(STATE_LEAVING);
+            SetState(BOT_LEAVING);
             return;
         }
 
         _brain.Think(bot, static_cast<BattlegroundWS*>(bg));
-    }
-
-    bool ShouldGiveUpSlot(Battleground const* bg) const
-    {
-        if (!RealPlayers(bg))
-            return true;
-        uint32 const mine = bg->GetInvitedCount(TeamId[_team]);
-        uint32 const other = bg->GetInvitedCount(TeamId[_team == TEAM_HORDE ? TEAM_ALLIANCE : TEAM_HORDE]);
-        return mine >= bg->GetMaxPlayersPerTeam() || mine > other + 1;
     }
 
     void UpdateLeaving()
@@ -1411,7 +1916,7 @@ private:
         {
             if (session)
                 session->KickPlayer();
-            SetState(STATE_OFFLINE);
+            SetState(BOT_OFFLINE);
             return;
         }
 
@@ -1424,32 +1929,300 @@ private:
             if (bg->GetStatus() == STATUS_WAIT_LEAVE && !_mustQuit && _stateTime < 10 * IN_MILLISECONDS)
                 return;
             // invité mais jamais entré : rendre la place
-            if (!bg->IsPlayerInBattleground(bot->GetGUID()) && bg->GetInstanceID() == _instance)
+            if (_counted && !bg->IsPlayerInBattleground(bot->GetGUID()) && bg->GetInstanceID() == _instance)
                 bg->DecreaseInvitedCount(TeamId[_team]);
-            _instance = 0;
+            _counted = false;
             bg->RemovePlayerAtLeave(bot->GetGUID(), true, true);
             return;
         }
 
         session->KickPlayer();
-        SetState(STATE_OFFLINE);
+        SetState(BOT_OFFLINE);
+    }
+
+    std::string const _accountName;
+    BotClass const& _info;
+    uint32 const _nameOffset;
+    uint32 _account = 0;
+    uint32 _instance = 0;
+    uint32 _stateTime = 0;
+    uint32 _retryDelay = 0;
+    uint8 _team = TEAM_ALLIANCE;
+    bool _mustQuit = false;
+    bool _prepared = false;
+    bool _counted = false;                                  // compté dans les invités du champ de bataille
+    BotState _state = BOT_OFFLINE;
+    BotCharacter _characters[2];
+    WarsongBrain _brain;
+};
+
+// ---------------------------------------------------------------------------------------------------------
+// Gestionnaire : lance les Goulets incomplets et répartit les bots
+// ---------------------------------------------------------------------------------------------------------
+class Manager
+{
+public:
+    static Manager* instance()
+    {
+        static Manager instance;
+        return &instance;
+    }
+
+    void LoadConfig()
+    {
+        _auto = sConfigMgr->GetBoolDefault("Azimov.Bots.Actif", true);
+        _delay = uint32(std::max(0, sConfigMgr->GetIntDefault("Azimov.Bots.Delai", 5))) * IN_MILLISECONDS;
+        _queueWait = uint32(std::max(0, sConfigMgr->GetIntDefault("Azimov.Bots.Attente", 120))) * IN_MILLISECONDS;
+        _teamSize = uint32(std::clamp(sConfigMgr->GetIntDefault("Azimov.Bots.Equipe", 5), 1, 10));
+    }
+
+    bool ToggleAuto() { return _auto = !_auto; }
+
+    void LoadCharacters()
+    {
+        for (auto const& bot : _bots)
+            bot->LoadCharacters();
+    }
+
+    void Create(ChatHandler* handler)
+    {
+        int32 total = 0;
+        uint32 failed = 0;
+        for (auto const& bot : _bots)
+        {
+            int32 const created = bot->Create();
+            if (created < 0)
+                ++failed;
+            else
+                total += created;
+        }
+        handler->PSendSysMessage("%d personnages créés, %u comptes en échec ou connectés.", total, failed);
+        handler->SendSysMessage("Niveau 85, talents et équipement seront donnés à la première connexion de chaque bot.");
+    }
+
+    void Remove(ChatHandler* handler)
+    {
+        for (auto const& bot : _bots)
+            bot->Quit();
+        _auto = false;
+        handler->SendSysMessage("Les bots se retirent. Arrivée automatique coupée (.azbot auto pour la remettre).");
+    }
+
+    void Status(ChatHandler* handler)
+    {
+        static char const* const states[] = { "déconnecté", "connexion", "entre dans le Goulet", "joue", "repart" };
+        handler->PSendSysMessage("Arrivée automatique : %s. Équipes de %u, Goulet lancé après %u s d'attente.", _auto ? "oui" : "non", _teamSize, _queueWait / IN_MILLISECONDS);
+
+        uint32 ready = 0, offline = 0;
+        for (auto const& bot : _bots)
+        {
+            if (bot->Character(TEAM_ALLIANCE).Guid && bot->Character(TEAM_HORDE).Guid)
+                ++ready;
+            if (bot->State() == BOT_OFFLINE)
+            {
+                ++offline;
+                continue;
+            }
+
+            BotCharacter const& character = bot->Character(bot->Team());
+            Player* player = bot->GetPlayer();
+            if (bot->State() == BOT_PLAYING && player && player->IsInWorld())
+                handler->PSendSysMessage("%s (%s, %s) : %s, vie %u %%, objets %.0f, position %.0f %.0f %.0f", character.Name.c_str(), bot->Info().Label,
+                    bot->Team() == TEAM_HORDE ? "Horde" : "Alliance", bot->Goal(), uint32(player->GetHealthPct()), player->GetAverageItemLevel(),
+                    player->GetPositionX(), player->GetPositionY(), player->GetPositionZ());
+            else
+                handler->PSendSysMessage("%s (%s) : %s", character.Name.c_str(), bot->Info().Label, states[bot->State()]);
+        }
+        handler->PSendSysMessage("%u comptes prêts sur %u, %u déconnectés.", ready, uint32(_bots.size()), offline);
+        if (ready < _bots.size())
+            handler->SendSysMessage("Personnages manquants : .azbot creer");
+    }
+
+    void Update(uint32 diff)
+    {
+        _timer += diff;
+        if (_timer < THINK_INTERVAL)
+            return;
+        uint32 const elapsed = _timer;
+        _timer = 0;
+
+        for (auto const& bot : _bots)
+            bot->Update(elapsed);
+
+        _managerTimer += elapsed;
+        if (_managerTimer < 1000)
+            return;
+        uint32 const managerElapsed = _managerTimer;
+        _managerTimer = 0;
+
+        if (!_auto)
+            return;
+        StartWaitingBattleground();
+        Balance(managerElapsed);
+    }
+
+private:
+    Manager()
+    {
+        for (uint32 i = 0; i < BOT_COUNT; ++i)
+            _bots.push_back(std::make_unique<Bot>(i));
+    }
+
+    bool HasReadyBot() const
+    {
+        for (auto const& bot : _bots)
+            if (bot->IsAvailable(TEAM_ALLIANCE) || bot->IsAvailable(TEAM_HORDE))
+                return true;
+        return false;
+    }
+
+    // Un joueur seul dans la file du Goulet finit par jouer : le champ de bataille est lancé, les bots le complètent
+    void StartWaitingBattleground()
+    {
+        if (!_queueWait || !HasReadyBot())
+            return;
+        PvPDifficultyEntry const* bracket = sDBCManager.GetBattlegroundBracketByLevel(WARSONG_MAP, BOT_LEVEL);
+        if (!bracket)
+            return;
+        BattlegroundQueueTypeId const queue = BattlegroundMgr::BGQueueTypeId(BATTLEGROUND_WS, 0);
+        if (sBattlegroundMgr->GetBattlegroundQueue(queue).StartIncomplete(BATTLEGROUND_WS, bracket, _queueWait))
+            TC_LOG_INFO("scripts", "Azimov Bots : Goulet lancé, les bots vont compléter les équipes.");
+    }
+
+    void Balance(uint32 elapsed)
+    {
+        std::map<uint32, Battleground*> battlegrounds;
+        for (auto const& itr : sWorld->GetAllSessions())
+        {
+            WorldSession* session = itr.second;
+            if (!session || session->IsBot())
+                continue;
+            Player* player = session->GetPlayer();
+            if (!player || !player->IsInWorld())
+                continue;
+            Battleground* bg = player->GetBattleground();
+            if (IsWarsong(bg) && bg->IsPlayerInBattleground(player->GetGUID())
+                && (bg->GetStatus() == STATUS_WAIT_JOIN || bg->GetStatus() == STATUS_IN_PROGRESS))
+                battlegrounds[bg->GetInstanceID()] = bg;
+        }
+
+        for (auto itr = _waiting.begin(); itr != _waiting.end();)
+            itr = battlegrounds.count(itr->first) ? std::next(itr) : _waiting.erase(itr);
+
+        for (auto const& itr : battlegrounds)
+        {
+            uint32& waited = _waiting[itr.first];
+            waited += elapsed;
+            if (waited < _delay)
+                continue;
+
+            Battleground* bg = itr.second;
+            uint32 real[2];
+            for (uint8 team = TEAM_ALLIANCE; team <= TEAM_HORDE; ++team)
+            {
+                uint32 inside = 0;
+                for (auto const& bot : _bots)
+                    if (bot->IsInside(itr.first, team))
+                        ++inside;
+                uint32 const invited = bg->GetInvitedCount(TeamId[team]);
+                real[team] = invited > inside ? invited - inside : 0;
+            }
+
+            // équipes égales, mais toujours une place libre pour un vrai joueur
+            uint32 const limit = std::max<uint32>(bg->GetMaxPlayersPerTeam(), 2) - 1;
+            uint32 const target = std::min(limit, std::max(_teamSize, std::max(real[TEAM_ALLIANCE], real[TEAM_HORDE])));
+
+            // une seule connexion par seconde, tous champs de bataille confondus
+            uint8 const first = real[TEAM_HORDE] < real[TEAM_ALLIANCE] ? TEAM_HORDE : TEAM_ALLIANCE;
+            uint8 const order[2] = { first, uint8(first == TEAM_HORDE ? TEAM_ALLIANCE : TEAM_HORDE) };
+            uint32 have[2] = { CountAssigned(itr.first, TEAM_ALLIANCE), CountAssigned(itr.first, TEAM_HORDE) };
+            for (uint8 team : order)
+                if (real[team] + have[team] > target && have[team])
+                    Release(bg, team);
+
+            // remplir d'abord le camp le moins nombreux
+            uint8 const weak = real[order[0]] + have[order[0]] <= real[order[1]] + have[order[1]] ? order[0] : order[1];
+            if (real[weak] + have[weak] < target && AssignOne(itr.first, weak))
+                return;
+            uint8 const other = weak == TEAM_HORDE ? TEAM_ALLIANCE : TEAM_HORDE;
+            if (real[other] + have[other] < target && AssignOne(itr.first, other))
+                return;
+        }
+    }
+
+    uint32 CountAssigned(uint32 instance, uint8 team) const
+    {
+        uint32 count = 0;
+        for (auto const& bot : _bots)
+            if (bot->IsAssignedTo(instance, team))
+                ++count;
+        return count;
+    }
+
+    uint32 CountClass(uint32 instance, uint8 team, uint8 classId) const
+    {
+        uint32 count = 0;
+        for (auto const& bot : _bots)
+            if (bot->IsAssignedTo(instance, team) && bot->Info().Class == classId)
+                ++count;
+        return count;
+    }
+
+    // la classe la moins représentée, dans l'ordre de la liste
+    bool AssignOne(uint32 instance, uint8 team)
+    {
+        Bot* best = nullptr;
+        uint32 bestScore = std::numeric_limits<uint32>::max();
+        for (auto const& bot : _bots)
+        {
+            if (!bot->IsAvailable(team))
+                continue;
+            uint32 const score = CountClass(instance, team, bot->Info().Class) * 100 + uint32(&bot->Info() - Classes);
+            if (score < bestScore)
+            {
+                bestScore = score;
+                best = bot.get();
+            }
+        }
+        if (!best)
+            return false;
+        best->Assign(instance, team);
+        return true;
+    }
+
+    // un vrai joueur a pris la place : le dernier de la liste s'en va, sauf s'il porte le drapeau
+    void Release(Battleground* bg, uint8 team)
+    {
+        BattlegroundWS* warsong = static_cast<BattlegroundWS*>(bg);
+        Bot* best = nullptr;
+        uint32 bestScore = 0;
+        for (auto const& bot : _bots)
+        {
+            if (!bot->IsAssignedTo(bg->GetInstanceID(), team))
+                continue;
+            ObjectGuid const guid = bot->Character(team).Guid;
+            if (warsong->GetFlagPickerGUID(TEAM_ALLIANCE) == guid || warsong->GetFlagPickerGUID(TEAM_HORDE) == guid)
+                continue;
+            uint32 const score = CountClass(bg->GetInstanceID(), team, bot->Info().Class) * 100 + uint32(&bot->Info() - Classes) + 1
+                - (bot->Info().Healer ? 1 : 0);
+            if (score > bestScore)
+            {
+                bestScore = score;
+                best = bot.get();
+            }
+        }
+        if (best)
+            best->Quit();
     }
 
     bool _auto = true;
-    bool _mustQuit = false;
-    bool _prepared = false;
-    uint32 _delay = 20 * IN_MILLISECONDS;
-    uint32 _retryDelay = 5 * IN_MILLISECONDS;
+    uint32 _delay = 5 * IN_MILLISECONDS;
+    uint32 _queueWait = 2 * MINUTE * IN_MILLISECONDS;
+    uint32 _teamSize = 5;
     uint32 _timer = 0;
-    uint32 _elapsed = 0;
-    uint32 _stateTime = 0;
-    uint32 _needTime = 0;
-    uint32 _account = 0;
-    uint32 _instance = 0;
-    uint8 _team = TEAM_ALLIANCE;
-    State _state = STATE_OFFLINE;
-    BotCharacter _characters[2];
-    WarsongBrain _brain;
+    uint32 _managerTimer = 0;
+    std::vector<std::unique_ptr<Bot>> _bots;
+    std::map<uint32, uint32> _waiting;
 };
 } // namespace AzimovBots
 
@@ -1498,7 +2271,7 @@ public:
 
     static bool HandleAuto(ChatHandler* handler, char const* /*args*/)
     {
-        handler->PSendSysMessage("Arrivée automatique du bot : %s.", AzimovBots::Manager::instance()->ToggleAuto() ? "oui" : "non");
+        handler->PSendSysMessage("Arrivée automatique des bots : %s.", AzimovBots::Manager::instance()->ToggleAuto() ? "oui" : "non");
         return true;
     }
 

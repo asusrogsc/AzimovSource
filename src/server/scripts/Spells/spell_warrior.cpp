@@ -342,7 +342,20 @@ class spell_warr_lambs_to_the_slaughter : public AuraScript
     void OnProc(AuraEffect const* /*aurEff*/, ProcEventInfo& eventInfo)
     {
         if (Aura* rend = eventInfo.GetProcTarget()->GetAura(SPELL_WARRIOR_REND, GetTarget()->GetGUID()))
+        {
             rend->RefreshDuration(false);
+
+            // Azimov : Frénésie sanglante suit le saignement prolongé
+            for (uint32 spellId : { 30069, 30070 })
+            {
+                Aura* bloodFrenzy = eventInfo.GetProcTarget()->GetAura(spellId, GetTarget()->GetGUID());
+                if (bloodFrenzy && bloodFrenzy->GetDuration() < rend->GetDuration())
+                {
+                    bloodFrenzy->SetMaxDuration(rend->GetDuration());
+                    bloodFrenzy->SetDuration(rend->GetDuration());
+                }
+            }
+        }
     }
 
     void Register() override
