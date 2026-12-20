@@ -670,7 +670,11 @@ public:
             HandleDeath(me, bg);
             return;
         }
-        _deadSince = 0;
+        if (_deadSince)
+        {
+            _deadSince = 0;
+            me->RemoveAurasDueToSpell(SPELL_WAITING_FOR_RESURRECT);
+        }
 
         uint8 const mine = me->GetBGTeam() == HORDE ? TEAM_HORDE : TEAM_ALLIANCE;
         uint8 const theirs = mine == TEAM_HORDE ? TEAM_ALLIANCE : TEAM_HORDE;
@@ -814,8 +818,23 @@ private:
 
         if (!_deadSince)
         {
-            _deadSince = _now;
+            _deadSince = _diedAt = _now;
+            _queuedAt = 0;
             NewLife();
+        }
+
+        // sécurité : l'ange passe toutes les 30 s, un bot ne reste jamais mort plus longtemps
+        if (_now - _diedAt > 75000)
+        {
+            TC_LOG_INFO("scripts", "Azimov Bots : %s toujours mort après 75 s, ressuscité d'office.", me->GetName().c_str());
+            bg->RemovePlayerFromResurrectQueue(me->GetGUID());
+            me->RemoveAurasDueToSpell(SPELL_WAITING_FOR_RESURRECT);
+            me->ResurrectPlayer(1.0f);
+            me->SpawnCorpseBones(false);
+            me->SetFullPower(POWER_MANA);
+            me->RepopAtGraveyard();
+            _deadSince = 0;
+            return;
         }
 
         if (!me->HasFlag(PLAYER_FLAGS, PLAYER_FLAGS_GHOST))
@@ -831,14 +850,19 @@ private:
             return;
         }
 
-        if (me->HasAura(SPELL_WAITING_FOR_RESURRECT))
+        // ne pas se fier à l'aura d'attente : elle survit à la résurrection et bloquerait la mort suivante
+        if (_queuedAt && _now - _queuedAt < 35000)
             return;
 
         Creature* guide = bg->GetBGCreature(me->GetBGTeam() == HORDE ? WS_SPIRIT_MAIN_HORDE : WS_SPIRIT_MAIN_ALLIANCE, false);
         if (!guide)
             return;
         if (me->IsWithinDistInMap(guide, 20.0f))
+        {
+            bg->RemovePlayerFromResurrectQueue(me->GetGUID());
             bg->AddPlayerToResurrectQueue(guide->GetGUID(), me->GetGUID());
+            _queuedAt = _now;
+        }
         else if (_now - _deadSince > 10000)
         {
             _deadSince = _now;
@@ -1500,10 +1524,14 @@ private:
             else
                 _route = BuildRoute(pos, dest, _seed);
             _routeIndex = 0;
+            // une cible mobile change souvent la route : le contrôle de blocage continue quand même
+            if (_move != MOVE_ROUTE)
+            {
+                _stuckPos = pos;
+                _stuckCheck = _now;
+                _stuckCount = 0;
+            }
             _move = MOVE_ROUTE;
-            _stuckPos = pos;
-            _stuckCheck = _now;
-            _stuckCount = 0;
             issue = true;
         }
 
@@ -1563,6 +1591,8 @@ private:
     NavNode _routeDest = { 0.0f, 0.0f, 0.0f };
     NavNode _stuckPos = { 0.0f, 0.0f, 0.0f };
     uint32 _stuckCheck = 0;
+    uint32 _diedAt = 0;
+    uint32 _queuedAt = 0;       // inscrit auprès de l'ange
     uint32 _stuckCount = 0;
     uint32 _seed = 1;
     uint32 _now = 0;
