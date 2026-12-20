@@ -13,6 +13,7 @@
 #include "SpellAuraEffects.h"
 #include "SpellScript.h"
 #include "Unit.h"
+#include <algorithm>
 #include <array>
 
 namespace AzAuraVampirique
@@ -156,9 +157,66 @@ class spell_azimov_foulees_eternelles : public AuraScript
     }
 };
 
+// ---------------------------------------------------------------------------
+// 1002817 Brasier d'Azimov : passif des Brassards Azimov (héritage), remplace 16898 (110 dégâts fixes, et 0 %
+// de chances de se déclencher dans le DBC). Attaques de mêlée, à distance et sorts de dégâts : 10 % de chances
+// (SpellAuraOptions) de poser 1002818, une brûlure de Feu de 30 s (10 tics de 3 s) qui suit le niveau.
+//   Total = niveau x 10 + 150 % (effet 0 du passif) de la puissance d'attaque ou des sorts, la plus haute.
+// ---------------------------------------------------------------------------
+namespace AzBrasier
+{
+    constexpr uint32 SPELL_BRULURE      = 1002818;
+    constexpr int32  DEGATS_PAR_NIVEAU  = 10;
+    constexpr int32  NOMBRE_TICS        = 10;
+    constexpr int32  DUREE_RESTANTE_MIN = 3000;  // pas de nouvelle pose tant qu'il reste plus d'un tic
+}
+
+class spell_azimov_brasier : public AuraScript
+{
+    bool Validate(SpellInfo const* /*spellInfo*/) override
+    {
+        return ValidateSpellInfo({ AzBrasier::SPELL_BRULURE });
+    }
+
+    bool CheckProc(ProcEventInfo& eventInfo)
+    {
+        DamageInfo* damageInfo = eventInfo.GetDamageInfo();
+        if (!damageInfo || !damageInfo->GetDamage())
+            return false;
+
+        Unit* porteur = GetTarget();
+        Unit* cible = damageInfo->GetVictim();
+        if (!cible || cible == porteur || !cible->IsAlive())
+            return false;
+
+        Aura* brulure = cible->GetAura(AzBrasier::SPELL_BRULURE, porteur->GetGUID());
+        return !brulure || brulure->GetDuration() <= AzBrasier::DUREE_RESTANTE_MIN;
+    }
+
+    void HandleProc(AuraEffect const* aurEff, ProcEventInfo& eventInfo)
+    {
+        PreventDefaultAction();
+
+        Unit* porteur = GetTarget();
+        float puissance = std::max(porteur->GetTotalAttackPowerValue(BASE_ATTACK), porteur->GetTotalAttackPowerValue(RANGED_ATTACK));
+        puissance = std::max(puissance, float(porteur->SpellBaseDamageBonusDone(SPELL_SCHOOL_MASK_FIRE)));
+
+        float const total = float(porteur->getLevel()) * AzBrasier::DEGATS_PAR_NIVEAU + puissance * aurEff->GetAmount() / 100.0f;
+        int32 const tic = std::max<int32>(1, int32(total / AzBrasier::NOMBRE_TICS + 0.5f));
+        porteur->CastSpell(eventInfo.GetDamageInfo()->GetVictim(), AzBrasier::SPELL_BRULURE, CastSpellExtraArgs(aurEff).AddSpellBP0(tic));
+    }
+
+    void Register() override
+    {
+        DoCheckProc.Register(&spell_azimov_brasier::CheckProc);
+        OnEffectProc.Register(&spell_azimov_brasier::HandleProc, EFFECT_0, SPELL_AURA_DUMMY);
+    }
+};
+
 void AddSC_azimov_aura_vampirique()
 {
     RegisterSpellScript(spell_azimov_aura_vampirique);
     RegisterSpellScript(spell_azimov_lire_journal);
     RegisterSpellScript(spell_azimov_foulees_eternelles);
+    RegisterSpellScript(spell_azimov_brasier);
 }

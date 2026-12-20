@@ -74,6 +74,7 @@ namespace
         uint32 KillEliteMin         = 3,  KillEliteMax      = 6;
         uint32 KillDungeonBossMin   = 8,  KillDungeonBossMax = 10;
         uint32 KillWorldBossMin     = 25, KillWorldBossMax  = 50;
+        uint32 KillPlayerMin        = 1,  KillPlayerMax     = 2;   // joueur ou bot tué en champ de bataille
         float  GroupRange           = 50.0f;
         uint32 CurrencyId           = 900;    // 0 = pas de monnaie
 
@@ -370,6 +371,8 @@ namespace
         c.KillDungeonBossMax = sConfigMgr->GetIntDefault("Azimov.Puissance.BossDonjon.Max", 10);
         c.KillWorldBossMin   = sConfigMgr->GetIntDefault("Azimov.Puissance.BossMonde.Min", 25);
         c.KillWorldBossMax   = sConfigMgr->GetIntDefault("Azimov.Puissance.BossMonde.Max", 50);
+        c.KillPlayerMin      = sConfigMgr->GetIntDefault("Azimov.Puissance.Joueur.Min", 1);
+        c.KillPlayerMax      = sConfigMgr->GetIntDefault("Azimov.Puissance.Joueur.Max", 2);
         c.GroupRange         = sConfigMgr->GetFloatDefault("Azimov.Puissance.DistanceGroupe", 50.0f);
         c.CurrencyId         = sConfigMgr->GetIntDefault("Azimov.Puissance.MonnaieId", 900);
         c.QuestPoints        = sConfigMgr->GetIntDefault("Azimov.Puissance.Quete", 5);
@@ -530,6 +533,47 @@ public:
         }
         else
             reward(player);
+    }
+
+    // Champ de bataille : chaque joueur ou bot adverse tué rapporte au tueur et à ses alliés vivants à proximité
+    void OnPVPKill(Player* killer, Player* killed) override
+    {
+        if (!s_cfg.Enabled || !killer || !killed || killer == killed || !killer->IsInWorld())
+            return;
+
+        if (!killer->InBattleground() || killer->InArena() || killer->GetBGTeam() == killed->GetBGTeam())
+            return;
+
+        if (!killer->isHonorOrXPTarget(killed))
+            return;
+
+        // chacun tire son propre montant ; les bots ne gagnent rien
+        auto reward = [](Player* member)
+        {
+            if (member->GetSession() && !member->GetSession()->IsBot())
+                GiveCurrencyAndScore(member, RollPoints(s_cfg.KillPlayerMin, s_cfg.KillPlayerMax));
+        };
+
+        reward(killer);
+
+        if (Group* group = killer->GetGroup())
+        {
+            for (GroupReference* ref = group->GetFirstMember(); ref != nullptr; ref = ref->next())
+            {
+                Player* member = ref->GetSource();
+                if (member && member != killer && member->IsAlive() && member->IsInWorld()
+                    && member->IsInMap(killed) && member->IsWithinDistInMap(killed, s_cfg.GroupRange))
+                    reward(member);
+            }
+        }
+    }
+
+    // Coup fatal donné par un familier, un totem ou un gardien : compte pour son maître
+    void OnPlayerKilledByCreature(Creature* killer, Player* killed) override
+    {
+        if (killer && killed)
+            if (Player* owner = killer->GetCharmerOrOwnerPlayerOrPlayerItself())
+                OnPVPKill(owner, killed);
     }
 
     // Quêtes : uniquement au moment où la quête est rendue (pas à l'acceptation ni à l'abandon)
