@@ -218,6 +218,33 @@ Battleground::~Battleground()
         delete itr->second;
 }
 
+// Azimov : personnages encore dans la carte alors que la partie n'a plus aucun participant. Supprimer le champ de
+// bataille à ce moment vide les grilles sous leurs pieds, et le serveur s'arrête (Map::RemovePlayerFromMap).
+// Les renvoyer d'abord ; vrai tant que la carte n'est pas vide.
+static bool EvictStragglers(Battleground* bg)
+{
+    BattlegroundMap* map = bg->FindBgMap();
+    if (!map || !map->HavePlayers())
+        return false;
+
+    std::vector<Player*> stragglers;
+    for (MapReference const& ref : map->GetPlayers())
+        if (Player* player = ref.GetSource())
+            if (player->IsInWorld() && !player->IsBeingTeleportedFar())
+                stragglers.push_back(player);
+
+    for (Player* player : stragglers)
+    {
+        TC_LOG_ERROR("bg.battleground", "Azimov : %s (bot : %s, vivant : %s) encore dans le champ de bataille %u (instance %u) sans y participer, renvoyé.",
+            player->GetName().c_str(), player->GetSession()->IsBot() ? "oui" : "non", player->IsAlive() ? "oui" : "non", bg->GetMapId(), bg->GetInstanceID());
+
+        if (!player->TeleportToBGEntryPoint()
+            && !player->TeleportTo(player->m_homebindMapId, player->m_homebindX, player->m_homebindY, player->m_homebindZ, player->GetOrientation()))
+            player->GetSession()->KickPlayer();
+    }
+    return true;
+}
+
 void Battleground::Update(uint32 diff)
 {
     if (!PreUpdateImpl(diff))
@@ -235,7 +262,7 @@ void Battleground::Update(uint32 diff)
         //      should be used instead of current
         // ]]
         // Battleground Template instance cannot be updated, because it would be deleted
-        if (!GetInvitedCount(HORDE) && !GetInvitedCount(ALLIANCE))
+        if (!GetInvitedCount(HORDE) && !GetInvitedCount(ALLIANCE) && !EvictStragglers(this))
             m_SetDeleteThis = true;
         return;
     }
