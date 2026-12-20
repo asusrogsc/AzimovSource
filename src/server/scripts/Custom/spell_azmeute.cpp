@@ -27,6 +27,7 @@
 
 #include "ScriptMgr.h"
 #include "CharmInfo.h"
+#include "Containers.h"
 #include "Creature.h"
 #include "CreatureAI.h"
 #include "DBCStores.h"
@@ -36,14 +37,18 @@
 #include "ObjectMgr.h"
 #include "Pet.h"
 #include "Player.h"
+#include "Random.h"
+#include "Spell.h"
 #include "SpellAuraEffects.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "SpellScript.h"
 #include "TemporarySummon.h"
 #include "WorldPacket.h"
+#include <algorithm>
 #include <cmath>
 #include <set>
+#include <vector>
 
 namespace AzMeute
 {
@@ -420,7 +425,7 @@ namespace AzMeute
             }
         }
 
-    private:
+    protected:   // CorbeauAI (arc Thori'dal) s'en sert aussi
         ObjectGuid _owner;
         uint32 _attaque;
         float _pct;
@@ -578,7 +583,281 @@ class spell_azimov_appel_meute : public AuraScript
     uint32 _annonce = 0;
 };
 
+// ---------------------------------------------------------------------------
+// Thori'dal, la Fureur des étoiles (arc légendaire) : 1002819 (légendaire, 10 %) / 1002820 (qualité 8, 15 %)
+//   Chaque tir du chasseur (tir automatique ou technique à distance, une seule chance par tir) peut appeler un
+//   corbeau des étoiles (PNJ 1009300) pendant 15 s, 5 au maximum, en plus du familier et du second familier.
+//   - couleur au hasard parmi les 7 Serres-de-Flammes, sans doublon ;
+//   - aussi fort que le familier sorti (stats et avantages recopiés) ; sans familier : calculé sur le chasseur ;
+//   - attaque la cible des tirs du chasseur et rien d'autre ;
+//   - compté avec les dégâts du chasseur dans Skada / Recount.
+// Chance = effet 0 du sort passif (Spell.dbc), modifiable sans recompiler.
+// ---------------------------------------------------------------------------
+namespace AzThoridal
+{
+    constexpr uint32 SPELL_LEGENDAIRE = 1002819;
+    constexpr uint32 SPELL_QUALITE8   = 1002820;
+    constexpr uint32 SPELL_TIR_AUTO   = 75;
+    constexpr uint32 NPC_CORBEAU      = 1009300;
+    constexpr uint32 DUREE_MS         = 15000;
+    constexpr uint32 CORBEAUX_MAX     = 5;
+    constexpr float  DIST_SUIVI       = 3.0f;
+    // argenté, du Vide, sacré, de givre, rose, sanglant, céleste
+    constexpr uint32 COULEURS[]       = { 50098, 50099, 50100, 50101, 50102, 50103, 50104 };
+
+    // Chasseur sans familier sorti : un familier « moyen » d'après son niveau et sa puissance d'attaque à distance
+    void StatsSansFamilier(Creature* corbeau, Player* player)
+    {
+        float const niveau = float(player->getLevel());
+        float const vieAvant = corbeau->GetMaxHealth() ? corbeau->GetHealthPct() : 100.0f;
+
+        corbeau->SetCreateHealth(std::max<uint32>(1, uint32(player->GetMaxHealth() * 0.6f)));
+        corbeau->SetStatFlatModifier(UNIT_MOD_HEALTH, BASE_VALUE, 0.0f);
+        corbeau->SetStatFlatModifier(UNIT_MOD_HEALTH, TOTAL_VALUE, 0.0f);
+        corbeau->UpdateMaxHealth();
+
+        corbeau->SetStatFlatModifier(UNIT_MOD_ARMOR, BASE_VALUE, float(player->GetArmor()));
+        corbeau->SetStatFlatModifier(UNIT_MOD_ARMOR, TOTAL_VALUE, 0.0f);
+        corbeau->UpdateArmor();
+
+        corbeau->SetBaseAttackTime(BASE_ATTACK, BASE_ATTACK_TIME);
+        corbeau->SetBaseWeaponDamage(BASE_ATTACK, MINDAMAGE, niveau * 0.75f);
+        corbeau->SetBaseWeaponDamage(BASE_ATTACK, MAXDAMAGE, niveau * 1.25f);
+
+        corbeau->SetStatFlatModifier(UNIT_MOD_ATTACK_POWER, TOTAL_VALUE, 0.0f);
+        corbeau->UpdateAttackPowerAndDamage(false);
+        float const voulu = player->GetTotalAttackPowerValue(RANGED_ATTACK) * 0.425f;
+        float const actuel = corbeau->GetTotalAttackPowerValue(BASE_ATTACK);
+        corbeau->SetStatFlatModifier(UNIT_MOD_ATTACK_POWER, TOTAL_VALUE, voulu - actuel);
+        corbeau->UpdateAttackPowerAndDamage(false);
+
+        corbeau->SetHealth(std::max<uint32>(1, uint32(corbeau->GetMaxHealth() * vieAvant / 100.0f)));
+    }
+
+    void MettreAJourStats(Creature* corbeau, Player* player)
+    {
+        if (Pet* principal = AzMeute::Principal(player))
+            AzMeute::CopierStats(corbeau, principal, 100.0f);
+        else
+            StatsSansFamilier(corbeau, player);
+    }
+
+    class CorbeauAI : public AzMeute::SecondFamilierAI
+    {
+    public:
+        CorbeauAI(Creature* creature, ObjectGuid owner, uint32 sort, ObjectGuid cible, float angle)
+            : SecondFamilierAI(creature, owner, AzMeute::SPELL_GRIFFE, 100.0f), _sort(sort), _cible(cible), _angle(angle) { }
+
+        void InitializeAI() override
+        {
+            me->SetReactState(REACT_PASSIVE);   // aucune initiative : seulement la cible des tirs
+            Revenir();
+        }
+
+        void SetCible(ObjectGuid cible) { _cible = cible; }
+
+        void AttackStart(Unit* /*who*/) override { }
+        void OwnerAttackedBy(Unit* /*attacker*/) override { }
+        void OwnerAttacked(Unit* /*target*/) override { }
+
+        void EnterEvadeMode(EvadeReason /*why*/) override
+        {
+            me->AttackStop();
+            me->CombatStop(true);
+            me->GetThreatManager().ClearAllThreat();
+            me->GetMotionMaster()->Clear();
+            Revenir();
+        }
+
+        void UpdateAI(uint32 diff) override
+        {
+            Player* p = Maitre();
+            if (!p || !p->IsInWorld() || !p->IsAlive() || p->GetMap() != me->GetMap())
+            {
+                me->DespawnOrUnsummon();
+                return;
+            }
+
+            // Journal de combat : une fois le corbeau connu du client
+            if (!_annonce)
+            {
+                _annonce = true;
+                AzMeute::AnnoncerInvocation(p, me, _sort);
+            }
+
+            if (!me->IsWithinDistInMap(p, AzMeute::DIST_TELEPORT))
+            {
+                EnterEvadeMode(EVADE_REASON_OTHER);
+                me->NearTeleportTo(p->GetPositionX(), p->GetPositionY(), p->GetPositionZ(), p->GetOrientation());
+                return;
+            }
+
+            if (_stats <= diff)
+            {
+                _stats = 2000;
+                MettreAJourStats(me, p);
+            }
+            else
+                _stats -= diff;
+
+            if (_auras <= diff)
+            {
+                _auras = 1000;
+                if (Pet* principal = AzMeute::Principal(p))
+                    CopierAuras(principal);
+            }
+            else
+                _auras -= diff;
+
+            if (_reflexion <= diff)
+            {
+                _reflexion = 500;
+                if (Unit* cible = Choisir(p))
+                    Attaquer(cible);
+                else if (me->GetVictim())
+                    EnterEvadeMode(EVADE_REASON_OTHER);
+            }
+            else
+                _reflexion -= diff;
+
+            Unit* victim = me->GetVictim();
+            if (!victim)
+                return;
+
+            if (_recharge <= diff)
+            {
+                _recharge = 0;
+                if (!me->HasUnitState(UNIT_STATE_CASTING) && me->IsWithinMeleeRange(victim))
+                {
+                    CastSpellExtraArgs args(TriggerCastFlags(TRIGGERED_IGNORE_POWER_COST | TRIGGERED_IGNORE_GCD));
+                    if (me->CastSpell(victim, _attaque, args) == SPELL_CAST_OK)
+                        _recharge = uint32(AzMeute::RECHARGE_ATTAQUE * std::max(0.1f, me->m_modAttackSpeedPct[BASE_ATTACK]));
+                }
+            }
+            else
+                _recharge -= diff;
+
+            DoMeleeAttackIfReady();
+        }
+
+    private:
+        void Revenir()
+        {
+            if (Player* p = Maitre())
+                me->GetMotionMaster()->MoveFollow(p, DIST_SUIVI, _angle);
+        }
+
+        // La cible du dernier tir ; si elle est morte, la cible sélectionnée du chasseur s'il se bat déjà avec elle
+        Unit* Choisir(Player* p) const
+        {
+            if (Unit* cible = ObjectAccessor::GetUnit(*me, _cible))
+                if (PeutAttaquer(cible))
+                    return cible;
+            if (Unit* cible = p->GetSelectedUnit())
+                if (PeutAttaquer(cible) && p->IsInCombatWith(cible))
+                    return cible;
+            return nullptr;
+        }
+
+        uint32 _sort;
+        ObjectGuid _cible;
+        float _angle;
+        bool _annonce = false;
+    };
+
+    std::vector<Creature*> Corbeaux(Player* player)
+    {
+        std::vector<Creature*> liste;
+        for (Unit* unit : player->m_Controlled)
+            if (Creature* creature = unit->ToCreature())
+                if (creature->GetEntry() == NPC_CORBEAU && creature->IsAlive() && creature->IsInWorld())
+                    liste.push_back(creature);
+        return liste;
+    }
+
+    void Appeler(Player* player, Unit* cible, uint32 sort, std::vector<Creature*> const& actifs)
+    {
+        SummonPropertiesEntry const* properties = sSummonPropertiesStore.LookupEntry(AzMeute::SUMMON_PROPERTIES);
+        if (!properties)
+            return;
+
+        std::vector<uint32> couleurs;
+        for (uint32 couleur : COULEURS)
+            if (std::none_of(actifs.begin(), actifs.end(), [couleur](Creature* c) { return c->GetDisplayId() == couleur; }))
+                couleurs.push_back(couleur);
+        if (couleurs.empty())
+            return;
+
+        float const angle = frand(0.0f, float(M_PI) * 2.0f);
+
+        SummonCreatureExtraArgs args;
+        args.SummonProperties = properties;
+        args.Summoner = player;
+        args.SummonDuration = DUREE_MS;
+        args.SummonSpellId = sort;
+        args.CreatureLevel = uint8(player->getLevel());
+
+        TempSummon* corbeau = player->GetMap()->SummonCreature(NPC_CORBEAU, player->GetNearPosition(DIST_SUIVI, angle), args);
+        if (!corbeau)
+            return;
+
+        corbeau->RemoveAllAuras();
+        corbeau->SetUInt32Value(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_NONE);
+        corbeau->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_IMMUNE_TO_PC | UNIT_FLAG_IMMUNE_TO_NPC | UNIT_FLAG_NOT_SELECTABLE | UNIT_FLAG_PACIFIED | UNIT_FLAG_STUNNED);
+        corbeau->SetFaction(player->GetFaction());
+        corbeau->SetDisplayId(Trinity::Containers::SelectRandomContainerElement(couleurs), true);
+        if (corbeau->GetCreatorGUID().IsEmpty())
+            corbeau->SetCreatorGUID(player->GetGUID());
+
+        MettreAJourStats(corbeau, player);
+        corbeau->SetFullHealth();
+        corbeau->AIM_Initialize(new CorbeauAI(corbeau, player->GetGUID(), sort, cible->GetGUID(), angle));
+    }
+}
+
+class azimov_thoridal_player : public PlayerScript
+{
+public:
+    azimov_thoridal_player() : PlayerScript("azimov_thoridal_player") { }
+
+    void OnSpellCast(Player* player, Spell* spell, bool /*skipCheck*/) override
+    {
+        using namespace AzThoridal;
+        if (player->getClass() != CLASS_HUNTER)
+            return;
+
+        SpellInfo const* info = spell->GetSpellInfo();
+        if (info->DmgClass != SPELL_DAMAGE_CLASS_RANGED || (spell->IsTriggered() && info->Id != SPELL_TIR_AUTO))
+            return;
+
+        int32 chance = 0;
+        uint32 sort = 0;
+        for (uint32 id : { SPELL_LEGENDAIRE, SPELL_QUALITE8 })   // porté + cube : la meilleure chance, sans cumul
+            if (AuraEffect const* effet = player->GetAuraEffect(id, EFFECT_0))
+                if (effet->GetAmount() > chance)
+                {
+                    chance = effet->GetAmount();
+                    sort = id;
+                }
+        if (!chance)
+            return;
+
+        Unit* cible = spell->m_targets.GetUnitTarget();
+        if (!cible || !cible->IsAlive() || !player->IsValidAttackTarget(cible))
+            return;
+
+        std::vector<Creature*> const actifs = Corbeaux(player);
+        for (Creature* corbeau : actifs)
+            if (CorbeauAI* ai = dynamic_cast<CorbeauAI*>(corbeau->AI()))
+                ai->SetCible(cible->GetGUID());
+
+        if (actifs.size() < CORBEAUX_MAX && roll_chance_i(chance))
+            Appeler(player, cible, sort, actifs);
+    }
+};
+
 void AddSC_azimov_appel_meute()
 {
     RegisterSpellScript(spell_azimov_appel_meute);
+    new azimov_thoridal_player();
 }
