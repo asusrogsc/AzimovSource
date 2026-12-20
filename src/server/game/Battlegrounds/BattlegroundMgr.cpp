@@ -348,7 +348,9 @@ void BattlegroundMgr::BuildBattlegroundStatusPacket(WorldPacket* data, Battlegro
             *data << uint32(Time2);                     // Elapsed Time
 
             data->WriteByteSeq(playerGuid[2]);
-            *data << uint32(bg->GetRemainingTime());    // Remaining Time
+            // Azimov : le client lit cette valeur comme un compte à rebours de fermeture (« Pas assez de joueurs... »).
+            // Pendant la préparation elle valait toujours 5 min : ne l'envoyer qu'une fois la partie finie.
+            *data << uint32(bg->GetStatus() == STATUS_WAIT_LEAVE ? bg->GetRemainingTime() : 0); // Remaining Time
 
             data->WriteByteSeq(playerGuid[0]);
             data->WriteByteSeq(playerGuid[3]);

@@ -270,6 +270,8 @@ class BattlegroundWS : public Battleground
         ObjectGuid m_FlagKeepers[2];                            // 0 - alliance, 1 - horde
         ObjectGuid m_DroppedFlagGUID[2];
         uint8 _flagState[2];                               // for checking flag state
+        uint32 _minutesLeft = 0;                            // Azimov : temps restant envoye au client
+        void UpdateMinutesLeft();
         int32 _flagsTimer[2];
         int32 _flagsDropTimer[2];
         uint32 _lastFlagCaptureTeam;                       // Winner is based on this if score is equal

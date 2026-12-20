@@ -79,10 +79,25 @@ void BattlegroundWGScore::BuildObjectivesBlock(WorldPacket& data, ByteBuffer& co
 
 BattlegroundWS::~BattlegroundWS() { }
 
+// Azimov : le client 4.3.4 attend un nombre de minutes, pas une date (affichait « Temps restant : 1797796974 min. »)
+void BattlegroundWS::UpdateMinutesLeft()
+{
+    uint32 const end = 27 * MINUTE * IN_MILLISECONDS;
+    uint32 const minute = MINUTE * IN_MILLISECONDS;
+    uint32 const minutes = GetElapsedTime() < end ? (end - GetElapsedTime() + minute - 1) / minute : 0;
+    if (minutes == _minutesLeft)
+        return;
+
+    _minutesLeft = minutes;
+    UpdateWorldState(BG_WS_STATE_TIMER, minutes);
+}
+
 void BattlegroundWS::PostUpdateImpl(uint32 diff)
 {
     if (GetStatus() == STATUS_IN_PROGRESS)
     {
+        UpdateMinutesLeft();
+
         if (GetElapsedTime() >= 27*MINUTE*IN_MILLISECONDS)
         {
             if (GetTeamScore(TEAM_ALLIANCE) == 0)
@@ -220,7 +235,7 @@ void BattlegroundWS::StartingEventOpenDoors()
     SpawnBGObject(BG_WS_OBJECT_DOOR_H_4, RESPAWN_ONE_DAY);
 
     UpdateWorldState(BG_WS_STATE_TIMER_ACTIVE, 1);
-    UpdateWorldState(BG_WS_STATE_TIMER, GameTime::GetGameTime() + 15 * MINUTE);
+    UpdateMinutesLeft();
 
     // players joining later are not eligibles
     TriggerGameEvent(WS_EVENT_START_BATTLE);
