@@ -190,6 +190,9 @@ WorldSession::~WorldSession()
 
 bool WorldSession::PlayerDisconnected() const
 {
+    if (_isBot)
+        return false;
+
     return !(m_Socket[CONNECTION_TYPE_REALM] && m_Socket[CONNECTION_TYPE_REALM]->IsOpen() &&
         m_Socket[CONNECTION_TYPE_INSTANCE] && m_Socket[CONNECTION_TYPE_INSTANCE]->IsOpen());
 }
@@ -223,6 +226,10 @@ ObjectGuid::LowType WorldSession::GetGUIDLow() const
 /// Send a packet to the client
 void WorldSession::SendPacket(WorldPacket const* packet, bool forced /*= false*/)
 {
+    // Azimov : un bot n'a pas de client, rien à envoyer
+    if (_isBot)
+        return;
+
     if (packet->GetOpcode() == NULL_OPCODE)
     {
         TC_LOG_ERROR("network.opcode", "Prevented sending of NULL_OPCODE to %s", GetPlayerInfo().c_str());
@@ -345,7 +352,7 @@ bool WorldSession::Update(uint32 diff, PacketFilter& updater)
 
     ///- Before we process anything:
     /// If necessary, kick the player from the character select screen
-    if (IsConnectionIdle() && !HasPermission(rbac::RBAC_PERM_IGNORE_IDLE_CONNECTION))
+    if (!_isBot && IsConnectionIdle() && !HasPermission(rbac::RBAC_PERM_IGNORE_IDLE_CONNECTION))
         m_Socket[CONNECTION_TYPE_REALM]->CloseSocket();
 
     ///- Retrieve packets from the receive queue and call the appropriate handlers
@@ -481,7 +488,7 @@ bool WorldSession::Update(uint32 diff, PacketFilter& updater)
     if (!updater.ProcessUnsafe()) // <=> updater is of type MapSessionFilter
     {
         // Send time sync packet every 5s.
-        if (_timeSyncTimer > 0)
+        if (_timeSyncTimer > 0 && !_isBot)
         {
             if (diff >= _timeSyncTimer)
                 SendTimeSync();
@@ -521,6 +528,16 @@ bool WorldSession::Update(uint32 diff, PacketFilter& updater)
                     m_Socket[CONNECTION_TYPE_INSTANCE].reset();
                 }
             }
+        }
+
+        // Azimov : un bot reste connecté sans socket jusqu'à KickPlayer()
+        if (_isBot)
+        {
+            if (forceExit && m_playerLoading.IsEmpty())
+                return false;
+
+            FinishBotTeleport();
+            return true;
         }
 
         if (!m_Socket[CONNECTION_TYPE_REALM])
@@ -692,9 +709,55 @@ void WorldSession::LogoutPlayer(bool save)
     LogoutRequest(0);
 }
 
+/// Azimov : connecte le personnage d'un bot (même chemin que CMSG_PLAYER_LOGIN, sans client)
+bool WorldSession::LoginBot(ObjectGuid guid)
+{
+    if (!_isBot || forceExit || PlayerLoading() || GetPlayer())
+        return false;
+
+    m_playerLoading = guid;
+    HandleContinuePlayerLogin();
+    return true;
+}
+
+/// Azimov : termine les téléportations que le client d'un vrai joueur aurait confirmées
+void WorldSession::FinishBotTeleport()
+{
+    if (!_player)
+        return;
+
+    if (_player->IsBeingTeleportedFar())
+    {
+        HandleMoveWorldportAck();
+        return;
+    }
+
+    if (!_player->IsBeingTeleportedNear() || !_player->IsInWorld())
+        return;
+
+    _player->SetSemaphoreTeleportNear(false);
+
+    WorldLocation const dest = _player->GetTeleportDest();
+    _player->UpdatePosition(dest, true);
+    _player->SetFallInformation(0, _player->GetPositionZ());
+
+    uint32 newzone, newarea;
+    _player->GetZoneAndAreaId(newzone, newarea);
+    _player->UpdateZone(newzone, newarea);
+
+    _player->ResummonPetTemporaryUnSummonedIfAny();
+    _player->ProcessDelayedOperations();
+}
+
 /// Kick a player out of the World
 void WorldSession::KickPlayer()
 {
+    if (_isBot)
+    {
+        forceExit = true;                                   // retiré au prochain World::UpdateSessions
+        return;
+    }
+
     for (uint8 i = 0; i < 2; ++i)
     {
         if (m_Socket[i])

@@ -9025,7 +9025,8 @@ void Unit::SetSpeedRate(UnitMoveType mtype, float rate)
         MovementPacketSender::SendSpeedChangeToMover(this, mtype, newSpeedFlat);
         SetSpeedRateReal(mtype, rate);
     }
-    else if (IsMovedByClient() && !IsInWorld()) // (1)
+    // Azimov : même règle pour un bot (joueur sans client) entre deux cartes
+    else if ((IsMovedByClient() || IsPlayer()) && !IsInWorld()) // (1)
         SetSpeedRateReal(mtype, rate);
     else // <=> if(!IsMovedByPlayer())
     {

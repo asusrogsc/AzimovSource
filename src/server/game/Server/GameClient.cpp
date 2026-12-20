@@ -28,6 +28,11 @@ GameClient::GameClient(WorldSession* sessionToServer)
 
 void GameClient::AddAllowedMover(Unit* unit)
 {
+    // Azimov : aucun client derrière un bot. Le serveur le déplace lui-même, sans attendre de confirmation
+    // (vitesse, enracinement, projection...)
+    if (_sessionToServer->IsBot())
+        return;
+
     ASSERT(!unit->GetGameClientMovingMe() || unit->GetGameClientMovingMe() == this);
 
     _allowedMovers.insert(unit->GetGUID());

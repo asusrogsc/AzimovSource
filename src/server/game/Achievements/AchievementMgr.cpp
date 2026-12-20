@@ -1132,6 +1132,10 @@ void AchievementMgr<T>::UpdateAchievementCriteria(AchievementCriteriaTypes type,
         return;
     }
 
+    // Azimov : aucun haut fait pour les bots (ni « premier du royaume »)
+    if (referencePlayer->GetSession()->IsBot())
+        return;
+
     // disable for gamemasters with GM-mode enabled
     if (referencePlayer->IsGameMaster())
     {

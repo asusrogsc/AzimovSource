@@ -74,6 +74,7 @@ void AddSC_azimov_boss_azop();
 void AddSC_azimov_boss_gunzou();
 void AddSC_azimov_boutique();
 void AddSC_afk_enigmes();
+void AddSC_azimov_bots();
 
 void AddCustomScripts()
 {
@@ -131,4 +132,5 @@ void AddCustomScripts()
 	AddSC_azimov_boss_gunzou();
 	AddSC_azimov_boutique();
 	AddSC_afk_enigmes();
+	AddSC_azimov_bots();
 }

@@ -544,6 +544,12 @@ class TC_GAME_API WorldSession
             return (_logoutTime > 0 && currTime >= _logoutTime + 20);
         }
 
+        // Azimov : session sans client (bot joueur)
+        void SetBot() { _isBot = true; }
+        bool IsBot() const { return _isBot; }
+        bool LoginBot(ObjectGuid guid);
+        void FinishBotTeleport();
+
         void LogoutPlayer(bool save);
         void KickPlayer();
 
@@ -1407,6 +1413,7 @@ class TC_GAME_API WorldSession
         rbac::RBACData* _RBACData;
         uint32 expireTime;
         bool forceExit;
+        bool _isBot = false;                                // Azimov : bot joueur, aucun client derrière
         ObjectGuid m_currentBankerGUID;
 
         std::unique_ptr<boost::circular_buffer<std::pair<int64, uint32>>> _timeSyncClockDeltaQueue; // first member: clockDelta. Second member: latency of the packet exchange that was used to compute that clockDelta.
