@@ -73,6 +73,7 @@ void AddSC_azimov_temps_suspendu();
 void AddSC_azimov_boss_azop();
 void AddSC_azimov_boss_gunzou();
 void AddSC_azimov_boss_nasmus();
+void AddSC_azimov_boss_biloutte();
 void AddSC_azimov_boutique();
 void AddSC_afk_enigmes();
 void AddSC_azimov_bots();
@@ -132,6 +133,7 @@ void AddCustomScripts()
 	AddSC_azimov_boss_azop();
 	AddSC_azimov_boss_gunzou();
 	AddSC_azimov_boss_nasmus();
+	AddSC_azimov_boss_biloutte();
 	AddSC_azimov_boutique();
 	AddSC_afk_enigmes();
 	AddSC_azimov_bots();

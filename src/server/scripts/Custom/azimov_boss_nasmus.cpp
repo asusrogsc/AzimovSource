@@ -1,5 +1,5 @@
 /*
- * Azimov - Terrasse des Magistères (Midnight, map 1402) : boss 3 « Nasmus » <Le Dévoreur d'Astre>
+ * Azimov - Terrasse des Magistères (Midnight, map 1402) : boss final « Nasmus » <Le Dévoreur d'Astre>
  *   PNJ 1045230 (Normal) / 1045231 (Héroïque, difficulty_entry_1) / 1045232 (Tourment, difficulty_entry_3).
  *   Adds : « Astre captif » 1045305, « Astre figé » 1045306, « Trou noir » 1045307.
  *
@@ -19,6 +19,7 @@
  *     - Spirale galactique : trois bras d'étoiles tournent autour de lui et s'élargissent.
  *     - Les astres captifs avancent plus vite. Le ciel reste dans l'espace jusqu'à la fin.
  *   Tourment : Berserk (26662) après 7 minutes.
+ *   Mort : fin du donjon pour l'outil Donjons (boss final, Biloutte est optionnel).
  *
  *   Onde, Big Bang, Trou noir et Spirale ne blessent que les joueurs : les sujets ne savent pas les éviter.
  */
@@ -26,6 +27,8 @@
 #include "ScriptMgr.h"
 #include "Creature.h"
 #include "CreatureAI.h"
+#include "Group.h"
+#include "LFGMgr.h"
 #include "Map.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
@@ -273,6 +276,17 @@ namespace AzNasmus
             Talk(TEXTE_MORT);
             _summons.DespawnAll();
             Ciel(false);
+
+            // Boss final : fin du donjon pour l'outil Donjons (groupe formé par la recherche)
+            Map::PlayerList const& joueurs = me->GetMap()->GetPlayers();
+            for (Map::PlayerList::const_iterator itr = joueurs.begin(); itr != joueurs.end(); ++itr)
+                if (Player* p = itr->GetSource())
+                    if (Group* g = p->GetGroup())
+                    {
+                        if (g->isLFGGroup())
+                            sLFGMgr->FinishDungeon(g->GetGUID(), sLFGMgr->GetDungeon(g->GetGUID()), me->GetMap());
+                        break;
+                    }
         }
 
         void JustSummoned(Creature* summon) override
@@ -299,9 +313,9 @@ namespace AzNasmus
             if (!aura)
             {
                 me->CastSpell(me, SPELL_SATIETE, CastSpellExtraArgs(TRIGGERED_FULL_MASK)
-                    .AddSpellMod(SPELLVALUE_BASE_POINT0, GROSSIT_SATIETE)
+                    .AddSpellMod(SPELLVALUE_BASE_POINT0, BONUS_SATIETE)
                     .AddSpellMod(SPELLVALUE_BASE_POINT1, VIE_SATIETE)
-                    .AddSpellMod(SPELLVALUE_BASE_POINT2, BONUS_SATIETE));
+                    .AddSpellMod(SPELLVALUE_BASE_POINT2, GROSSIT_SATIETE));
                 aura = me->GetAura(SPELL_SATIETE);
             }
             if (aura && aura->GetStackAmount() != _satiete)

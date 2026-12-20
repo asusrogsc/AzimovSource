@@ -18,7 +18,7 @@
  *     salle, dégâts selon la distance (100 % au centre, 10 % à 40 m et plus). Comètes cosmiques plus
  *     rapprochées. En Tourment la Pluie continue aussi en phase 3.
  *   Tourment : Berserk (26662) après 6 minutes.
- *   Mort : fin du donjon pour l'outil Donjons (groupe de recherche) via LFGMgr::FinishDungeon.
+ *   Mort : la fin du donjon pour l'outil Donjons est donnée par Nasmus (boss final).
  *
  * Visuel des comètes = sort 1002635 (météorite des Arcanes de la cape des comètes, chute 1 s),
  * dégâts = 1002629 (zone 20 m réduite par SPELLVALUE_RADIUS_MOD), montants réglés ci-dessous par mode.
@@ -27,8 +27,6 @@
 #include "ScriptMgr.h"
 #include "Creature.h"
 #include "CreatureAI.h"
-#include "Group.h"
-#include "LFGMgr.h"
 #include "Map.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
@@ -163,21 +161,7 @@ namespace AzAzop
         {
             Talk(TEXTE_MORT);
             _summons.DespawnAll();
-
-            // Fin du donjon pour l'outil Donjons (groupe formé par la recherche)
-            Map::PlayerList const& joueurs = me->GetMap()->GetPlayers();
-            for (Map::PlayerList::const_iterator itr = joueurs.begin(); itr != joueurs.end(); ++itr)
-            {
-                Player* p = itr->GetSource();
-                if (!p)
-                    continue;
-                if (Group* g = p->GetGroup())
-                {
-                    if (g->isLFGGroup())
-                        sLFGMgr->FinishDungeon(g->GetGUID(), sLFGMgr->GetDungeon(g->GetGUID()), me->GetMap());
-                    break;
-                }
-            }
+            // La fin du donjon (outil Donjons) est donnée par Nasmus, le boss final
         }
 
         void DamageTaken(Unit* /*attacker*/, uint32& /*damage*/) override
