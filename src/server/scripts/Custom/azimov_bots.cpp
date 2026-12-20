@@ -2,15 +2,16 @@
  * Azimov - Bots joueurs, étape 2 : équipes complètes au Goulet des Chanteguerres.
  *
  * - Un bot est un vrai personnage (Player) dont la session n'a pas de client (WorldSession::SetBot).
- * - 10 comptes AZBOT1 à AZBOT10 : guerrier Armes, prêtre Sacré, mage Givre, paladin Vindicte, chasseur
- *   Précision, deux fois. Chaque compte a un personnage Alliance et un Horde, un seul est connecté à la fois.
+ * - 20 comptes AZBOT1 à AZBOT20 : guerrier Armes, prêtre Sacré, mage Givre, paladin Vindicte, chasseur
+ *   Précision, quatre fois. Chaque compte a un personnage Alliance et un Horde, un seul est connecté à la fois.
  * - Hors champ de bataille, tous sont déconnectés. Un joueur qui attend le Goulet depuis 2 minutes fait
  *   lancer la partie, même seul : les bots complètent les deux équipes et cèdent leur place aux vrais joueurs.
- * - Guerrier et paladin attaquent, mage et chasseur gardent la base, le prêtre suit et soigne (joueurs compris).
+ * - Guerriers, paladins et second chasseur attaquent, mages et premier chasseur gardent la base, les prêtres
+ *   suivent et soignent (joueurs compris) : un avec le porteur du drapeau, l'autre avec le reste de l'attaque.
  *
  * worldserver.conf (facultatif) :
  *   Azimov.Bots.Actif   = 1     arrivée automatique (0 = jamais)
- *   Azimov.Bots.Equipe  = 5     taille des équipes à compléter (1 à 10)
+ *   Azimov.Bots.Equipe  = 10    taille des équipes à compléter (1 à 10)
  *   Azimov.Bots.Attente = 120   secondes d'attente dans la file avant de lancer un Goulet incomplet (0 = jamais)
  *   Azimov.Bots.Delai   = 5     secondes entre l'entrée du premier joueur et l'arrivée des bots
  *   Azimov.Bots.Honneur = 25    pourcentage d'honneur gagné contre des bots
@@ -61,7 +62,7 @@
 
 namespace AzimovBots
 {
-uint32 const BOT_COUNT        = 10;
+uint32 const BOT_COUNT        = 20;
 uint32 const WARSONG_MAP      = 489;
 uint32 const THINK_INTERVAL   = 200;    // ms
 uint8 const  BOT_LEVEL        = 85;
@@ -1043,8 +1044,29 @@ private:
         return player && player->IsInWorld() && player->GetMap() == me->GetMap() ? player : nullptr;
     }
 
+    // Rang parmi les bots alliés de la même classe (0 = premier) : sert à répartir les rôles entre eux
+    static uint32 ClassRank(Player* bot, BattlegroundWS* bg, uint8 team)
+    {
+        uint32 rank = 0;
+        for (auto const& itr : bg->GetPlayers())
+        {
+            if (itr.second.Team != TeamId[team] || !(itr.first < bot->GetGUID()))
+                continue;
+            Player* ally = FindInBattleground(bot, itr.first);
+            if (ally && ally->GetSession()->IsBot() && ally->getClass() == bot->getClass())
+                ++rank;
+        }
+        return rank;
+    }
+
+    // Les mages et le premier chasseur gardent la base, les autres chasseurs attaquent
+    static bool GuardsBase(Player* bot, BattlegroundWS* bg, uint8 team)
+    {
+        return ClassInfoFor(bot->getClass()).Defender && (bot->getClass() != CLASS_HUNTER || ClassRank(bot, bg, team) == 0);
+    }
+
     // Allié à accompagner pour le soigneur : le plus proche qui ne garde pas la base
-    static Player* FindEscort(Player* me, BattlegroundWS* bg, uint8 mine)
+    static Player* FindEscort(Player* me, BattlegroundWS* bg, uint8 mine, Player* except)
     {
         Player* best = nullptr;
         float bestDist = 1000.0f;
@@ -1053,9 +1075,9 @@ private:
             if (itr.second.Team != TeamId[mine] || itr.first == me->GetGUID())
                 continue;
             Player* ally = FindInBattleground(me, itr.first);
-            if (!ally || !ally->IsAlive())
+            if (!ally || !ally->IsAlive() || ally == except)
                 continue;
-            if (ally->GetSession()->IsBot() && (ClassInfoFor(ally->getClass()).Defender || ClassInfoFor(ally->getClass()).Healer))
+            if (ally->GetSession()->IsBot() && (ClassInfoFor(ally->getClass()).Healer || GuardsBase(ally, bg, mine)))
                 continue;
             float const distance = me->GetDistance(ally);
             if (distance < bestDist)
@@ -1101,14 +1123,16 @@ private:
         {
             if (myDropped && Dist(pos, ToNode(*myDropped)) < 25.0f)
                 return { "rend son drapeau", ToNode(*myDropped), 1.0f, true };
+            if (allyCarrier && ClassRank(me, bg, mine) == 0)
+                return { "soigne le porteur allié", ToNode(*allyCarrier), 12.0f, false };
+            if (Player* ally = FindEscort(me, bg, mine, allyCarrier))
+                return { "accompagne un allié", ToNode(*ally), 14.0f, false };
             if (allyCarrier)
                 return { "soigne le porteur allié", ToNode(*allyCarrier), 12.0f, false };
-            if (Player* ally = FindEscort(me, bg, mine))
-                return { "accompagne un allié", ToNode(*ally), 14.0f, false };
             return { "soigne à sa base", FlagStand[mine], spacing, false };
         }
 
-        if (_info->Defender)
+        if (GuardsBase(me, bg, mine))
         {
             if (myDropped)
                 return { "rend son drapeau", ToNode(*myDropped), 1.0f, true };
@@ -1973,7 +1997,7 @@ public:
         _auto = sConfigMgr->GetBoolDefault("Azimov.Bots.Actif", true);
         _delay = uint32(std::max(0, sConfigMgr->GetIntDefault("Azimov.Bots.Delai", 5))) * IN_MILLISECONDS;
         _queueWait = uint32(std::max(0, sConfigMgr->GetIntDefault("Azimov.Bots.Attente", 120))) * IN_MILLISECONDS;
-        _teamSize = uint32(std::clamp(sConfigMgr->GetIntDefault("Azimov.Bots.Equipe", 5), 1, 10));
+        _teamSize = uint32(std::clamp(sConfigMgr->GetIntDefault("Azimov.Bots.Equipe", 10), 1, 10));
     }
 
     bool ToggleAuto() { return _auto = !_auto; }
@@ -2128,26 +2152,45 @@ private:
                 real[team] = invited > inside ? invited - inside : 0;
             }
 
-            // équipes égales, mais toujours une place libre pour un vrai joueur
-            uint32 const limit = std::max<uint32>(bg->GetMaxPlayersPerTeam(), 2) - 1;
-            uint32 const target = std::min(limit, std::max(_teamSize, std::max(real[TEAM_ALLIANCE], real[TEAM_HORDE])));
+            // équipes égales et complètes ; un vrai joueur attend dans la file : un bot de son camp lui laisse la place
+            uint32 const limit = bg->GetMaxPlayersPerTeam();
+            uint32 target[2];
+            for (uint8 team = TEAM_ALLIANCE; team <= TEAM_HORDE; ++team)
+            {
+                uint32 const room = limit > real[team] ? limit - real[team] : 0;
+                target[team] = std::min(limit - std::min(limit, WaitingPlayers(bg, team, room)),
+                    std::max(_teamSize, std::max(real[TEAM_ALLIANCE], real[TEAM_HORDE])));
+            }
 
             // une seule connexion par seconde, tous champs de bataille confondus
             uint8 const first = real[TEAM_HORDE] < real[TEAM_ALLIANCE] ? TEAM_HORDE : TEAM_ALLIANCE;
             uint8 const order[2] = { first, uint8(first == TEAM_HORDE ? TEAM_ALLIANCE : TEAM_HORDE) };
             uint32 have[2] = { CountAssigned(itr.first, TEAM_ALLIANCE), CountAssigned(itr.first, TEAM_HORDE) };
             for (uint8 team : order)
-                if (real[team] + have[team] > target && have[team])
+                if (real[team] + have[team] > target[team] && have[team])
                     Release(bg, team);
 
             // remplir d'abord le camp le moins nombreux
             uint8 const weak = real[order[0]] + have[order[0]] <= real[order[1]] + have[order[1]] ? order[0] : order[1];
-            if (real[weak] + have[weak] < target && AssignOne(itr.first, weak))
+            if (real[weak] + have[weak] < target[weak] && AssignOne(itr.first, weak))
                 return;
             uint8 const other = weak == TEAM_HORDE ? TEAM_ALLIANCE : TEAM_HORDE;
-            if (real[other] + have[other] < target && AssignOne(itr.first, other))
+            if (real[other] + have[other] < target[other] && AssignOne(itr.first, other))
                 return;
         }
+    }
+
+    // vrais joueurs de ce camp encore dans la file et qui tiendraient dans ce champ de bataille
+    static uint32 WaitingPlayers(Battleground* bg, uint8 team, uint32 room)
+    {
+        BattlegroundQueueTypeId const type = BattlegroundMgr::BGQueueTypeId(bg->GetTypeID(), bg->GetArenaType());
+        BattlegroundQueue const& queue = sBattlegroundMgr->GetBattlegroundQueue(type);
+        uint32 count = 0;
+        for (auto const& groups : queue.m_QueuedGroups[bg->GetBracketId()])
+            for (GroupQueueInfo const* group : groups)
+                if (!group->IsInvitedToBGInstanceGUID && group->Team == TeamId[team] && count + group->Players.size() <= room)
+                    count += uint32(group->Players.size());
+        return count;
     }
 
     uint32 CountAssigned(uint32 instance, uint8 team) const
@@ -2218,7 +2261,7 @@ private:
     bool _auto = true;
     uint32 _delay = 5 * IN_MILLISECONDS;
     uint32 _queueWait = 2 * MINUTE * IN_MILLISECONDS;
-    uint32 _teamSize = 5;
+    uint32 _teamSize = 10;
     uint32 _timer = 0;
     uint32 _managerTimer = 0;
     std::vector<std::unique_ptr<Bot>> _bots;
