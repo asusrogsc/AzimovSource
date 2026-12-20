@@ -1009,6 +1009,14 @@ TC_GAME_API extern uint32 (*AzimovCraftCount)(Player* player, SpellInfo const* s
 
 // Azimov : gain de monnaie (talents Azimov : bonus de Puissance Azimov), renvoie la quantité à donner.
 TC_GAME_API extern int32 (*AzimovCurrencyGain)(Player* player, uint32 currencyId, int32 amount);
+// Azimov : classements « Infos serveur » (azimov_infos.cpp), appelés depuis n'importe quel fil
+class Battleground;
+class Creature;
+class Map;
+TC_GAME_API extern void (*AzimovHonorableKill)(Player* killer, Player* victim);
+TC_GAME_API extern void (*AzimovBattlegroundResult)(Player* player, Battleground* bg, bool won, bool againstBots, uint32 flagCaptures, uint32 flagReturns);
+TC_GAME_API extern void (*AzimovCreatureDied)(Creature* creature);
+TC_GAME_API extern void (*AzimovDungeonCompleted)(Map* instance);
 
 // Azimov : or gagné sur le butin et en récompense de quête (Prestige Azimov), renvoie la quantité à donner.
 TC_GAME_API extern uint32 (*AzimovMoneyGain)(Player const* player, uint32 amount);

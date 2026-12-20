@@ -156,6 +156,10 @@ uint64 const MAX_MONEY_AMOUNT = 9999999999ULL;
 void (*AzimovBeforeInventoryLoad)(Player* player) = nullptr;
 uint32 (*AzimovProfessionStep)(Player* player, uint16 skillId, uint32 step) = nullptr;
 int32 (*AzimovCurrencyGain)(Player* player, uint32 currencyId, int32 amount) = nullptr;
+void (*AzimovHonorableKill)(Player* killer, Player* victim) = nullptr;
+void (*AzimovBattlegroundResult)(Player* player, Battleground* bg, bool won, bool againstBots, uint32 flagCaptures, uint32 flagReturns) = nullptr;
+void (*AzimovCreatureDied)(Creature* creature) = nullptr;
+void (*AzimovDungeonCompleted)(Map* instance) = nullptr;
 uint32 (*AzimovMoneyGain)(Player const* player, uint32 amount) = nullptr;
 
 Player::Player(WorldSession* session) : Unit(true),
@@ -6507,6 +6511,8 @@ bool Player::RewardHonor(Unit* victim, uint32 groupsize, int32 honor, bool pvpto
             ApplyModUInt32Value(PLAYER_FIELD_KILLS, 1, true);
             // and those in a lifetime
             ApplyModUInt32Value(PLAYER_FIELD_LIFETIME_HONORABLE_KILLS, 1, true);
+            if (AzimovHonorableKill)
+                AzimovHonorableKill(this, plrVictim);
             UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_EARN_HONORABLE_KILL);
             UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_HK_CLASS, victim->getClass());
             UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_HK_RACE, victim->getRace());

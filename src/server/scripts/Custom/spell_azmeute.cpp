@@ -856,8 +856,55 @@ public:
     }
 };
 
+// ---------------------------------------------------------------------------
+// Maîtrise « Maître des bêtes » (76657) pour le second familier (Appel de la meute) et les corbeaux de Thori'dal.
+// Le familier principal la reçoit par un effet caché que CopierStats / CopierAuras ne recopient pas :
+// on applique ici le même bonus de dégâts, lu en direct sur le chasseur (mêlée et techniques).
+// ---------------------------------------------------------------------------
+namespace AzMaitrise
+{
+    constexpr uint32 SPELL_MAITRE_DES_BETES = 76657;
+
+    float Bonus(Unit* attacker)
+    {
+        Creature* creature = attacker ? attacker->ToCreature() : nullptr;
+        if (!creature || !creature->IsSummon() || !dynamic_cast<AzMeute::SecondFamilierAI*>(creature->AI()))
+            return 0.0f;
+
+        Unit* summoner = creature->ToTempSummon()->GetSummoner();
+        Player* player = summoner ? summoner->ToPlayer() : nullptr;
+        if (!player || !player->HasAura(SPELL_MAITRE_DES_BETES))
+            return 0.0f;
+
+        if (AuraEffect const* effet = player->GetAuraEffect(SPELL_MAITRE_DES_BETES, EFFECT_0))
+            if (effet->GetAmount() > 0)
+                return float(effet->GetAmount());
+        return player->GetFloatValue(PLAYER_MASTERY) * 1.67f;
+    }
+}
+
+class azimov_meute_maitrise : public UnitScript
+{
+public:
+    azimov_meute_maitrise() : UnitScript("azimov_meute_maitrise") { }
+
+    void ModifyMeleeDamage(Unit* /*target*/, Unit* attacker, uint32& damage) override
+    {
+        if (float const pct = AzMaitrise::Bonus(attacker))
+            damage = uint32(damage * (1.0f + pct / 100.0f));
+    }
+
+    void ModifySpellDamageTaken(Unit* /*target*/, Unit* attacker, int32& damage) override
+    {
+        if (damage > 0)
+            if (float const pct = AzMaitrise::Bonus(attacker))
+                damage = int32(damage * (1.0f + pct / 100.0f));
+    }
+};
+
 void AddSC_azimov_appel_meute()
 {
+    new azimov_meute_maitrise();
     RegisterSpellScript(spell_azimov_appel_meute);
     new azimov_thoridal_player();
 }

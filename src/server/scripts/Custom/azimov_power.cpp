@@ -15,6 +15,7 @@
  *
  * Palier 60 (16/12/2026) : haut fait 10011 + titre 298 « Porteur de l'Aura », difficulté Tourment débloquée
  * (vérifiée dans cs_instance.cpp et MiscHandler.cpp via Player::GetAzimovAuraTier).
+ * Palier 70 (20/12/2026) : haut fait 10012 + monture Serres-de-Flammes sacrées (sort 1002727), redonnés à chaque personnage du compte.
  * Au-delà de 60 : Endurance de l'Aura = +0,25 % de points de vie max par palier, 10 % au palier 100
  * (Player::SetAzimovHealthMult, appliqué dans Player::UpdateMaxHealth).
  *
@@ -93,6 +94,11 @@ namespace
         uint32 HealthStartTier      = 60;     // l'Endurance commence après ce palier
         float  HealthPctPerTier     = 0.25f;  // % de PV max par palier
         float  HealthMaxPct         = 10.0f;
+
+        // Palier 70 : monture
+        uint32 MountTier            = 70;
+        uint32 MountAchievement     = 10012;  // 0 = pas de haut fait
+        uint32 MountSpell           = 1002727; // Serres-de-Flammes sacrées, 0 = pas de monture
     };
 
     PowerSettings s_cfg;
@@ -214,6 +220,25 @@ namespace
         return false;
     }
 
+    // Palier 70 : haut fait et monture (une seule fois par personnage). Renvoie vrai si la monture vient d'être apprise.
+    bool GiveMountReward(Player* player, uint32 tier)
+    {
+        if (!s_cfg.Enabled || tier < s_cfg.MountTier)
+            return false;
+
+        if (s_cfg.MountAchievement)
+            if (AchievementEntry const* achievement = sAchievementStore.LookupEntry(s_cfg.MountAchievement))
+                if (!player->HasAchieved(achievement->ID))
+                    player->CompletedAchievement(achievement);
+
+        if (s_cfg.MountSpell && sSpellMgr->GetSpellInfo(s_cfg.MountSpell) && !player->HasSpell(s_cfg.MountSpell))
+        {
+            player->LearnSpell(s_cfg.MountSpell, false);
+            return true;
+        }
+        return false;
+    }
+
     // Aura d'affichage : 1 charge par % d'XP
     void RefreshAura(Player* player, uint32 xpPct)
     {
@@ -286,6 +311,7 @@ namespace
         RefreshAura(player, XpPctFor(tier));
 
         bool newTitle = GiveTierRewards(player, tier);
+        bool newMount = GiveMountReward(player, tier);
 
         if (announce && s_cfg.AnnounceTierUp && old.initialized && tier > old.tier)
         {
@@ -305,6 +331,12 @@ namespace
                     "Chaque palier suivant ajoute +%s%% de points de vie (jusqu'à %s%%).",
                     s_cfg.RewardTier, FormatPct(s_cfg.HealthPctPerTier).c_str(), FormatPct(s_cfg.HealthMaxPct).c_str());
         }
+
+        if (newMount)
+            if (SpellInfo const* mount = sSpellMgr->GetSpellInfo(s_cfg.MountSpell))
+                ChatHandler(player->GetSession()).PSendSysMessage(
+                    "|cffff8000[Puissance Azimov]|r Palier %u : vous obtenez la monture |cffffd700%s|r !",
+                    s_cfg.MountTier, mount->SpellName ? mount->SpellName : "");
 
         // Titre tout juste gagné : on l'affiche directement
         if (newTitle)
@@ -383,6 +415,9 @@ namespace
         c.RewardTier         = sConfigMgr->GetIntDefault("Azimov.Puissance.Recompense.Palier", 60);
         c.RewardAchievement  = sConfigMgr->GetIntDefault("Azimov.Puissance.Recompense.HautFait", 10011);
         c.RewardTitle        = sConfigMgr->GetIntDefault("Azimov.Puissance.Recompense.Titre", 298);
+        c.MountTier          = sConfigMgr->GetIntDefault("Azimov.Puissance.Monture.Palier", 70);
+        c.MountAchievement   = sConfigMgr->GetIntDefault("Azimov.Puissance.Monture.HautFait", 10012);
+        c.MountSpell         = sConfigMgr->GetIntDefault("Azimov.Puissance.Monture.Sort", 1002727);
         c.HealthStartTier    = sConfigMgr->GetIntDefault("Azimov.Puissance.Endurance.DebutPalier", 60);
         c.HealthPctPerTier   = sConfigMgr->GetFloatDefault("Azimov.Puissance.Endurance.ParPalier", 0.25f);
         c.HealthMaxPct       = sConfigMgr->GetFloatDefault("Azimov.Puissance.Endurance.Max", 10.0f);

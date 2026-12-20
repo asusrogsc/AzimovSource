@@ -50,7 +50,6 @@ namespace AzBiloutte
     constexpr uint32 SPELL_SAIGNEMENT     = 70278;    // Blessure transperçante : saignement 5 s
     constexpr uint32 SPELL_FUREUR         = 66721;    // Fureur ardente : +dégâts (BP0) et taille (BP1), cumulable, infini
     constexpr uint32 SPELL_FRENESIE       = 48142;    // Enrager : dégâts (BP0), vitesse d'attaque (BP1), taille (BP2), infini
-    constexpr uint32 SPELL_PLUMES_VISUEL  = 39166;    // une plume projetée au hasard autour du lanceur (visuel)
     constexpr uint32 SPELL_TORNADE_VISUEL = 78274;    // Visuel de cyclone (visuel, infini)
     constexpr uint32 SPELL_PIQUE_VISUEL   = 23145;    // Plongeon (traînée + vitesse)
     constexpr uint32 SPELL_ONDE_VISUEL    = 64122;    // onde d'Ombre (dégâts ramenés à 1, rayon réduit)
@@ -458,11 +457,10 @@ namespace AzBiloutte
                     Frapper(p, degats);
         }
 
-        // Visuels sans dégâts réels
-        void Plumes(uint8 n)
+        // Battement d'ailes (son seulement).
+        // Ne pas utiliser 39166 « Explosion du cyclone de plumes » : son projectile fige le client 4.3.4 (testé en jeu le 20/12).
+        void Plumes(uint8 /*n*/)
         {
-            for (uint8 i = 0; i < n; ++i)
-                me->CastSpell(me, SPELL_PLUMES_VISUEL, true);
             me->PlayDirectSound(SON_AILES);
         }
 

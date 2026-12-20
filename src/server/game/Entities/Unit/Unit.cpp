@@ -11587,6 +11587,11 @@ void Unit::PlayOneShotAnimKitId(uint16 animKitId)
                 sScriptMgr->OnPlayerKilledByCreature(killerCre, killed);
         }
     }
+
+    // Azimov : boss tués (classements), quel que soit le tueur (joueur, familier, sujet...)
+    if (AzimovCreatureDied)
+        if (Creature* died = victim->ToCreature())
+            AzimovCreatureDied(died);
 }
 
 void Unit::SetControlled(bool apply, UnitState state)

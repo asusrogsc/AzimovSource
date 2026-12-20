@@ -943,6 +943,16 @@ void Battleground::EndBattleground(uint32 winner)
                 UpdatePlayerScore(player, SCORE_BONUS_HONOR, loserHonor);
         }
 
+        // Azimov : classements (champs de bataille seulement)
+        if (AzimovBattlegroundResult && isBattleground())
+        {
+            BattlegroundScoreMap::const_iterator score = PlayerScores.find(player->GetGUID().GetCounter());
+            bool const flags = GetMapId() == 489 || GetMapId() == 726;     // Goulet, Pics-Jumeaux
+            AzimovBattlegroundResult(player, this, team == winner, againstBots,
+                flags && score != PlayerScores.end() ? score->second->GetAttr1() : 0,
+                flags && score != PlayerScores.end() ? score->second->GetAttr2() : 0);
+        }
+
         player->ResetAllPowers();
         player->CombatStopWithPets(true);
 

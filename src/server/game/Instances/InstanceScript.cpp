@@ -741,6 +741,10 @@ void InstanceScript::UpdateEncounterState(EncounterCreditType type, uint32 credi
         }
     }
 
+    // Azimov : donjon terminé (classements), groupe de recherche ou non
+    if (isFinalEncounter && AzimovDungeonCompleted)
+        AzimovDungeonCompleted(instance);
+
     bool LFGRewarded = false;
     std::unordered_map<ObjectGuid::LowType /*guildId*/, uint8 /*minPlayerLevel*/> minlevelByGuild;
     std::unordered_map<ObjectGuid::LowType /*guildId*/, Player* /*lastPlayerOfGuild*/> playersByGuild;
