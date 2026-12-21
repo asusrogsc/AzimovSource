@@ -20,6 +20,7 @@
 #include "CreatureAI.h"
 #include "EventMap.h"
 #include "InstanceScript.h"
+#include "Log.h"
 #include "Map.h"
 #include "MotionMaster.h"
 #include "Player.h"
@@ -275,7 +276,8 @@ class instance_vortex_pinnacle : public InstanceMapScript
             struct SlipstreamRider
             {
                 ObjectGuid Vehicle;
-                uint32 Timer = 0;
+                uint32 Timer = 0;           // temps sur le même Slipstream
+                uint32 Total = 0;           // temps sur le trajet entier, toutes étapes confondues
                 Position const* Landing = nullptr;
             };
 
@@ -325,17 +327,26 @@ class instance_vortex_pinnacle : public InstanceMapScript
                     seen.insert(player->GetGUID());
                     SlipstreamRider& rider = _slipstreamRiders[player->GetGUID()];
                     ObjectGuid const current = onSlipstream ? base->GetGUID() : ObjectGuid::Empty;
+                    rider.Total += elapsed;
                     if (current != rider.Vehicle || !rider.Timer)
                     {
                         rider.Vehicle = current;
                         rider.Timer = elapsed;
                         if (Position const* landing = RouteLandingOf(current))
                             rider.Landing = landing;      // on garde le trajet reconnu en passant à l'étape suivante
-                        continue;
                     }
-                    rider.Timer += elapsed;
-                    if (rider.Timer < 10 * IN_MILLISECONDS)
+                    else
+                        rider.Timer += elapsed;
+
+                    // 21/12 23 h 40 : un joueur qui tourne en boucle d'un Slipstream à l'autre changeait de véhicule
+                    // toutes les quelques secondes, le compteur par Slipstream repartait à zéro et il n'était jamais
+                    // débloqué. Le trajet complet le plus long (Altairus, 5 étapes) dure environ 25 s : au-delà de 40 s
+                    // sur les Slipstreams, quel que soit le véhicule, on le pose à l'arrivée.
+                    if (rider.Timer < 10 * IN_MILLISECONDS && rider.Total < 40 * IN_MILLISECONDS)
                         continue;
+
+                    TC_LOG_INFO("scripts", "Cime du Vortex : %s bloqué sur les Slipstreams (%u s sur le même, %u s en tout), posé à l'arrivée.",
+                        player->GetName().c_str(), rider.Timer / IN_MILLISECONDS, rider.Total / IN_MILLISECONDS);
 
                     Position const* landing = rider.Landing ? rider.Landing : NearestLanding(player);
                     for (uint32 aura : RideAuras)

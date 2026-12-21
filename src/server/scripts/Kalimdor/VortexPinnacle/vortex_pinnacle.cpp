@@ -159,156 +159,80 @@ enum Slipstreams
 };
 
 // 45455 - Slipstream
+// Azimov (21/12/2026, version 3) : fonctionnement de TrinityCore cata_classic (blizzlike).
+// - Le clic fait seulement monter le joueur (84965).
+// - Une fois le joueur assis, le Slipstream lui lance, 500 ms plus tard, le sort de son étape (84980, 84988, 85394, 85397,
+//   85016, ou 89498 / 89500 / 95911 pour les raccourcis) ; ce sort fait passer le joueur au Slipstream suivant.
+// Avant : le premier sort était lancé dès le clic, avant que le joueur soit assis, et les étapes suivantes étaient
+// choisies d'après les auras présentes sur le Slipstream (plusieurs joueurs = plusieurs sorts) et lancées sans délai :
+// le saut échouait ou repartait sur le mauvais Slipstream, et le joueur restait bloqué dans le courant.
 struct npc_slipstream : public NullCreatureAI
 {
-    npc_slipstream(Creature* creature) : NullCreatureAI(creature), _instance(me->GetInstanceScript()), _guid(me->GetGUID())
+    npc_slipstream(Creature* creature) : NullCreatureAI(creature), _instance(me->GetInstanceScript())
     {
         me->SetExtraUnitMovementFlags(MOVEMENTFLAG2_NO_STRAFE | MOVEMENTFLAG2_NO_JUMPING);
     }
 
-    // Azimov : numéro de Slipstream (DATA_SLIPSTREAM_*) d'une créature, 0 si inconnue
-    uint32 SlotOf(ObjectGuid guid) const
+    // numéro de Slipstream (DATA_SLIPSTREAM_*) de cette créature, 0 si inconnue
+    uint32 Slot() const
     {
-        if (!_instance || guid.IsEmpty())
+        if (!_instance)
             return 0;
         for (uint32 slot = DATA_SLIPSTREAM_ERTAN_1; slot <= DATA_SLIPSTREAM_ENTRANCE_2; ++slot)
-            if (_instance->GetGuidData(slot) == guid)
+            if (_instance->GetGuidData(slot) == me->GetGUID())
                 return slot;
         return 0;
     }
 
-    static bool IsStartSlot(uint32 slot)
+    // sort de l'étape : il fait passer le passager au Slipstream suivant (ou à la zone d'arrivée)
+    static uint32 ChainSpell(uint32 slot)
     {
-        return slot == DATA_SLIPSTREAM_ERTAN_1 || slot == DATA_SLIPSTREAM_ALTAIRUS_1 || slot == DATA_SLIPSTREAM_ASAAD_1
-            || slot == DATA_SLIPSTREAM_ENTRANCE_1 || slot == DATA_SLIPSTREAM_ENTRANCE_2;
+        switch (slot)
+        {
+            case DATA_SLIPSTREAM_ERTAN_1:     return SPELL_SLIPSTREAM_FIRST;
+            case DATA_SLIPSTREAM_ERTAN_2:     return SPELL_SLIPSTREAM_SECOND;
+            case DATA_SLIPSTREAM_ERTAN_3:     return SPELL_SLIPSTREAM_LAST;
+            case DATA_SLIPSTREAM_ALTAIRUS_1:  return SPELL_SLIPSTREAM_FIRST;
+            case DATA_SLIPSTREAM_ALTAIRUS_2:  return SPELL_SLIPSTREAM_SECOND;
+            case DATA_SLIPSTREAM_ALTAIRUS_3:  return SPELL_SLIPSTREAM_THIRD;
+            case DATA_SLIPSTREAM_ALTAIRUS_4:  return SPELL_SLIPSTREAM_FOURTH;
+            case DATA_SLIPSTREAM_ALTAIRUS_5:  return SPELL_SLIPSTREAM_LAST;
+            case DATA_SLIPSTREAM_ASAAD_1:     return SPELL_SLIPSTREAM_ASAAD;
+            case DATA_SLIPSTREAM_ENTRANCE_1:  return SPELL_SLIPSTREAM_SHORTCUT_ALTAIRUS;
+            case DATA_SLIPSTREAM_ENTRANCE_2:  return SPELL_SLIPSTREAM_SHORTCUT_ASAAD;
+            default:                          return 0;
+        }
     }
 
     void OnSpellClick(Unit* clicker, bool& result) override
     {
-        if (!clicker || !_instance)
+        if (!clicker || !_instance || !ChainSpell(Slot()))
             return;
 
-        // Azimov : si ce Slipstream n'est pas un départ reconnu (doublon, position décalée), on part du départ le plus proche
-        Creature* start = me;
-        uint32 slot = SlotOf(_guid);
-        if (!IsStartSlot(slot))
-        {
-            start = nullptr;
-            for (uint32 s : { DATA_SLIPSTREAM_ERTAN_1, DATA_SLIPSTREAM_ALTAIRUS_1, DATA_SLIPSTREAM_ASAAD_1, DATA_SLIPSTREAM_ENTRANCE_1, DATA_SLIPSTREAM_ENTRANCE_2 })
-                if (Creature* c = _instance->GetCreature(s))
-                    if (c->GetExactDist2d(me) < 30.0f && (!start || c->GetExactDist2d(me) < start->GetExactDist2d(me)))
-                    {
-                        start = c;
-                        slot = s;
-                    }
-            if (!start)
-                return;
-        }
-
-        switch (slot)
-        {
-            case DATA_SLIPSTREAM_ERTAN_1:
-            case DATA_SLIPSTREAM_ALTAIRUS_1:
-                start->CastSpell(clicker, SPELL_SLIPSTREAM_FIRST);
-                break;
-            case DATA_SLIPSTREAM_ASAAD_1:
-                start->CastSpell(clicker, SPELL_SLIPSTREAM_ASAAD);
-                break;
-            case DATA_SLIPSTREAM_ENTRANCE_1:
-                start->CastSpell(clicker, SPELL_SLIPSTREAM_SHORTCUT_ALTAIRUS);
-                break;
-            case DATA_SLIPSTREAM_ENTRANCE_2:
-                start->CastSpell(clicker, SPELL_SLIPSTREAM_SHORTCUT_ASAAD);
-                break;
-            default:
-                break;
-        }
-
-        clicker->CastSpell(start, SPELL_SLIPSTREAM_ENTER);
+        clicker->CastSpell(me, SPELL_SLIPSTREAM_ENTER);
         result = true;
-    }
-
-    // Azimov : filet de secours. Un passager resté plus de 10 s sur un Slipstream (chaîne cassée)
-    // est descendu et posé au point d'arrivée de son trajet.
-    void UpdateAI(uint32 diff) override
-    {
-        if (_passengers.empty())
-            return;
-
-        _checkTimer += diff;
-        if (_checkTimer < 500)
-            return;
-        uint32 const elapsed = _checkTimer;
-        _checkTimer = 0;
-
-        for (auto itr = _passengers.begin(); itr != _passengers.end();)
-        {
-            itr->second += elapsed;
-            Unit* who = ObjectAccessor::GetUnit(*me, itr->first);
-            if (!who || who->GetVehicleBase() != me)
-            {
-                itr = _passengers.erase(itr);
-                continue;
-            }
-            if (itr->second < 10000)
-            {
-                ++itr;
-                continue;
-            }
-
-            Position const* landing = GetSlipstreamLanding(SlotOf(_guid));
-            if (!landing)
-                landing = &SlipstreamLandingErtan;
-            for (uint32 spell : { SPELL_SLIPSTREAM_FIRST, SPELL_SLIPSTREAM_SECOND, SPELL_SLIPSTREAM_THIRD, SPELL_SLIPSTREAM_FOURTH, SPELL_SLIPSTREAM_LAST,
-                                  SPELL_SLIPSTREAM_ASAAD, SPELL_SLIPSTREAM_SHORTCUT_ALTAIRUS, SPELL_SLIPSTREAM_SHORTCUT_ASAAD })
-                who->RemoveAurasDueToSpell(spell);
-            who->ExitVehicle();
-            who->NearTeleportTo(landing->GetPositionX(), landing->GetPositionY(), landing->GetPositionZ(), landing->GetOrientation());
-            itr = _passengers.erase(itr);
-        }
     }
 
     void PassengerBoarded(Unit* who, int8 /*seatId*/, bool apply) override
     {
-        if (!who)
+        if (!apply || !who || who->GetTypeId() != TYPEID_PLAYER)
             return;
-        if (!apply)
-        {
-            _passengers.erase(who->GetGUID());
-            return;
-        }
-        if (who->GetTypeId() == TYPEID_PLAYER)
-            _passengers[who->GetGUID()] = 0;
 
-        for (AuraEffect const* effect : me->GetAuraEffectsByType(SPELL_AURA_CONTROL_VEHICLE))
+        uint32 const spellId = ChainSpell(Slot());
+        if (!spellId)
+            return;
+
+        // le sort de l'étape est lancé un peu après l'arrivée sur le siège
+        me->m_Events.AddEventAtOffset([caster = me, playerGuid = who->GetGUID(), spellId]()
         {
-            switch (effect->GetSpellInfo()->Id)
-            {
-                case SPELL_SLIPSTREAM_CONTROL_VEHICLE_FIRST:
-                    DoCast(who, SPELL_SLIPSTREAM_SECOND);
-                    break;
-                case SPELL_SLIPSTREAM_CONTROL_VEHICLE_SECOND:
-                    if (_instance->GetGuidData(DATA_SLIPSTREAM_ERTAN_3) == _guid)
-                        DoCast(who, SPELL_SLIPSTREAM_LAST);
-                    else
-                        DoCast(who, SPELL_SLIPSTREAM_THIRD);
-                    break;
-                case SPELL_SLIPSTREAM_CONTROL_VEHICLE_THIRD:
-                    DoCast(who, SPELL_SLIPSTREAM_FOURTH);
-                    break;
-                case SPELL_SLIPSTREAM_CONTROL_VEHICLE_FOURTH:
-                    DoCast(who, SPELL_SLIPSTREAM_LAST);
-                    break;
-                default:
-                    break;
-            }
-        }
+            if (Player* player = ObjectAccessor::FindPlayer(playerGuid))
+                if (player->IsOnVehicle(caster))
+                    caster->CastSpell(player, spellId);
+        }, 500ms);
     }
+
 private:
     InstanceScript* _instance;
-    ObjectGuid _guid;
-    std::map<ObjectGuid, uint32> _passengers;
-    uint32 _checkTimer = 0;
 };
 
 // 45504 - Slipstream Landing Zone (can be converted to SAI later, whatever masters say)
@@ -322,8 +246,9 @@ struct npc_slipstream_landing_zone : public ScriptedAI
 
     void PassengerBoarded(Unit* who, int8 /*seatId*/, bool apply) override
     {
+        // chaque joueur qui arrive repousse l'éjection : tout le groupe est éjecté ensemble (blizzlike)
         if (who && apply)
-            _events.ScheduleEvent(EVENT_EJECT_ALL_PASSENGERS, 1s + 500ms);
+            _events.RescheduleEvent(EVENT_EJECT_ALL_PASSENGERS, 2s);
     }
 
     void UpdateAI(uint32 diff) override
@@ -814,50 +739,62 @@ class spell_vp_howling_gale_knockback : public AuraScript
 };
 
 // 84978, 84989, 85395, 85396, 85017 - Slipstream
+// Azimov : la cible dépend du Slipstream sur lequel se trouve le joueur (comme cata_classic), plus de l'identifiant du sort
 class spell_slipstream : public SpellScript
 {
+    bool Load() override
+    {
+        InstanceScript* instance = GetCaster()->GetInstanceScript();
+        Creature const* vehicle = GetCaster()->GetVehicleCreatureBase();
+        if (!instance || !vehicle)
+            return false;
+
+        for (uint32 slot = DATA_SLIPSTREAM_ERTAN_1; slot <= DATA_SLIPSTREAM_ENTRANCE_2; ++slot)
+            if (instance->GetGuidData(slot) == vehicle->GetGUID())
+            {
+                _slot = slot;
+                break;
+            }
+        return _slot != 0;
+    }
+
     void SetTarget(WorldObject*& target)
     {
         InstanceScript* instance = GetCaster()->GetInstanceScript();
-        if (!instance)
+        Creature* vehicle = GetCaster()->GetVehicleCreatureBase();
+        if (!instance || !vehicle)
             return;
 
-        Creature* slipstream = GetCaster()->GetVehicleCreatureBase();
-        if (!slipstream)
-            return;
-
-        switch (GetSpellInfo()->Id)
+        uint32 next = 0;
+        switch (_slot)
         {
-        case SPELL_SLIPSTREAM_CONTROL_VEHICLE_FIRST:
-            if (slipstream->GetGUID() == instance->GetGuidData(DATA_SLIPSTREAM_ERTAN_1))
-                target = instance->GetCreature(DATA_SLIPSTREAM_ERTAN_2);
-            else if (slipstream->GetGUID() == instance->GetGuidData(DATA_SLIPSTREAM_ALTAIRUS_1))
-                target = instance->GetCreature(DATA_SLIPSTREAM_ALTAIRUS_2);
-            break;
-        case SPELL_SLIPSTREAM_CONTROL_VEHICLE_SECOND:
-            if (slipstream->GetGUID() == instance->GetGuidData(DATA_SLIPSTREAM_ERTAN_2))
-                target = instance->GetCreature(DATA_SLIPSTREAM_ERTAN_3);
-            else if (slipstream->GetGUID() == instance->GetGuidData(DATA_SLIPSTREAM_ALTAIRUS_2))
-                target = instance->GetCreature(DATA_SLIPSTREAM_ALTAIRUS_3);
-            break;
-        case SPELL_SLIPSTREAM_CONTROL_VEHICLE_THIRD:
-            target = instance->GetCreature(DATA_SLIPSTREAM_ALTAIRUS_4);
-            break;
-        case SPELL_SLIPSTREAM_CONTROL_VEHICLE_FOURTH:
-            target = instance->GetCreature(DATA_SLIPSTREAM_ALTAIRUS_5);
-            break;
-        case SPELL_SLIPSTREAM_CONTROL_VEHICLE_LAST:
-            if (Creature * landingZone = slipstream->FindNearestCreature(NPC_SLIPSTREAM_LANDING_ZONE, 100.0f))
-                target = landingZone;
-            break;
-        default:
-            break;
+            case DATA_SLIPSTREAM_ERTAN_1:    next = DATA_SLIPSTREAM_ERTAN_2;    break;
+            case DATA_SLIPSTREAM_ERTAN_2:    next = DATA_SLIPSTREAM_ERTAN_3;    break;
+            case DATA_SLIPSTREAM_ALTAIRUS_1: next = DATA_SLIPSTREAM_ALTAIRUS_2; break;
+            case DATA_SLIPSTREAM_ALTAIRUS_2: next = DATA_SLIPSTREAM_ALTAIRUS_3; break;
+            case DATA_SLIPSTREAM_ALTAIRUS_3: next = DATA_SLIPSTREAM_ALTAIRUS_4; break;
+            case DATA_SLIPSTREAM_ALTAIRUS_4: next = DATA_SLIPSTREAM_ALTAIRUS_5; break;
+            case DATA_SLIPSTREAM_ERTAN_3:
+            case DATA_SLIPSTREAM_ALTAIRUS_5:
+                // dernière étape : la zone d'arrivée de ce trajet
+                if (Creature* landingZone = vehicle->FindNearestCreature(NPC_SLIPSTREAM_LANDING_ZONE, 200.0f))
+                    target = landingZone;
+                return;
+            default:
+                return;
         }
+
+        if (Creature* slipstream = instance->GetCreature(next))
+            target = slipstream;
     }
+
     void Register() override
     {
         OnObjectTargetSelect.Register(&spell_slipstream::SetTarget, EFFECT_0, TARGET_UNIT_NEARBY_ENTRY);
     }
+
+private:
+    uint32 _slot = 0;
 };
 
 // 87726 - Grounding Field
