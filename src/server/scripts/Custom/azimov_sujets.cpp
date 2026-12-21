@@ -358,7 +358,7 @@ namespace
     // Appelé à chaque UpdateZone, donc à la fin de chaque téléportation proche (HandleMoveTeleportAck).
     void RecallFollowers(Player* player)
     {
-        if (!player->IsAlive() || player->GetTransport())
+        if (!player->IsAlive() || player->GetTransport() || player->GetVehicle())
             return;
 
         std::vector<ObjectGuid> guids;
@@ -658,7 +658,8 @@ struct npc_azimov_sujet : public ScriptedAI
     {
         bool tooFar = false;
         bool underFloor = false;
-        if (!owner->GetTransport() && !_drinking)
+        // joueur sur un véhicule (Slipstream de la Cime du Vortex…) : on attend qu'il descende
+        if (!owner->GetTransport() && !owner->GetVehicle() && !_drinking)
         {
             float dz = std::fabs(me->GetPositionZ() - owner->GetPositionZ());
             float dist = me->GetDistance(owner);

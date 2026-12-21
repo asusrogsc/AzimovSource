@@ -20,6 +20,7 @@
 #include "Containers.h"
 #include "InstanceScript.h"
 #include "MotionMaster.h"
+#include "ObjectAccessor.h"
 #include "PassiveAI.h"
 #include "Player.h"
 #include "ScriptedCreature.h"
@@ -30,6 +31,7 @@
 #include "SpellScript.h"
 #include "Vehicle.h"
 #include "vortex_pinnacle.h"
+#include <map>
 
 namespace VortexPinnacle
 {
@@ -164,28 +166,119 @@ struct npc_slipstream : public NullCreatureAI
         me->SetExtraUnitMovementFlags(MOVEMENTFLAG2_NO_STRAFE | MOVEMENTFLAG2_NO_JUMPING);
     }
 
+    // Azimov : numéro de Slipstream (DATA_SLIPSTREAM_*) d'une créature, 0 si inconnue
+    uint32 SlotOf(ObjectGuid guid) const
+    {
+        if (!_instance || guid.IsEmpty())
+            return 0;
+        for (uint32 slot = DATA_SLIPSTREAM_ERTAN_1; slot <= DATA_SLIPSTREAM_ENTRANCE_2; ++slot)
+            if (_instance->GetGuidData(slot) == guid)
+                return slot;
+        return 0;
+    }
+
+    static bool IsStartSlot(uint32 slot)
+    {
+        return slot == DATA_SLIPSTREAM_ERTAN_1 || slot == DATA_SLIPSTREAM_ALTAIRUS_1 || slot == DATA_SLIPSTREAM_ASAAD_1
+            || slot == DATA_SLIPSTREAM_ENTRANCE_1 || slot == DATA_SLIPSTREAM_ENTRANCE_2;
+    }
+
     void OnSpellClick(Unit* clicker, bool& result) override
     {
-        if (!clicker)
+        if (!clicker || !_instance)
             return;
 
-        if (_instance->GetGuidData(DATA_SLIPSTREAM_ERTAN_1) == _guid || _instance->GetGuidData(DATA_SLIPSTREAM_ALTAIRUS_1) == _guid)
-            DoCast(clicker, SPELL_SLIPSTREAM_FIRST);
-        else if (_instance->GetGuidData(DATA_SLIPSTREAM_ASAAD_1) == _guid)
-            DoCast(clicker, SPELL_SLIPSTREAM_ASAAD);
-        else if (_instance->GetGuidData(DATA_SLIPSTREAM_ENTRANCE_1) == _guid)
-            DoCast(clicker, SPELL_SLIPSTREAM_SHORTCUT_ALTAIRUS);
-        else if (_instance->GetGuidData(DATA_SLIPSTREAM_ENTRANCE_2) == _guid)
-            DoCast(clicker, SPELL_SLIPSTREAM_SHORTCUT_ASAAD);
+        // Azimov : si ce Slipstream n'est pas un départ reconnu (doublon, position décalée), on part du départ le plus proche
+        Creature* start = me;
+        uint32 slot = SlotOf(_guid);
+        if (!IsStartSlot(slot))
+        {
+            start = nullptr;
+            for (uint32 s : { DATA_SLIPSTREAM_ERTAN_1, DATA_SLIPSTREAM_ALTAIRUS_1, DATA_SLIPSTREAM_ASAAD_1, DATA_SLIPSTREAM_ENTRANCE_1, DATA_SLIPSTREAM_ENTRANCE_2 })
+                if (Creature* c = _instance->GetCreature(s))
+                    if (c->GetExactDist2d(me) < 30.0f && (!start || c->GetExactDist2d(me) < start->GetExactDist2d(me)))
+                    {
+                        start = c;
+                        slot = s;
+                    }
+            if (!start)
+                return;
+        }
 
-        clicker->CastSpell(me, SPELL_SLIPSTREAM_ENTER);
+        switch (slot)
+        {
+            case DATA_SLIPSTREAM_ERTAN_1:
+            case DATA_SLIPSTREAM_ALTAIRUS_1:
+                start->CastSpell(clicker, SPELL_SLIPSTREAM_FIRST);
+                break;
+            case DATA_SLIPSTREAM_ASAAD_1:
+                start->CastSpell(clicker, SPELL_SLIPSTREAM_ASAAD);
+                break;
+            case DATA_SLIPSTREAM_ENTRANCE_1:
+                start->CastSpell(clicker, SPELL_SLIPSTREAM_SHORTCUT_ALTAIRUS);
+                break;
+            case DATA_SLIPSTREAM_ENTRANCE_2:
+                start->CastSpell(clicker, SPELL_SLIPSTREAM_SHORTCUT_ASAAD);
+                break;
+            default:
+                break;
+        }
+
+        clicker->CastSpell(start, SPELL_SLIPSTREAM_ENTER);
         result = true;
+    }
+
+    // Azimov : filet de secours. Un passager resté plus de 10 s sur un Slipstream (chaîne cassée)
+    // est descendu et posé au point d'arrivée de son trajet.
+    void UpdateAI(uint32 diff) override
+    {
+        if (_passengers.empty())
+            return;
+
+        _checkTimer += diff;
+        if (_checkTimer < 500)
+            return;
+        uint32 const elapsed = _checkTimer;
+        _checkTimer = 0;
+
+        for (auto itr = _passengers.begin(); itr != _passengers.end();)
+        {
+            itr->second += elapsed;
+            Unit* who = ObjectAccessor::GetUnit(*me, itr->first);
+            if (!who || who->GetVehicleBase() != me)
+            {
+                itr = _passengers.erase(itr);
+                continue;
+            }
+            if (itr->second < 10000)
+            {
+                ++itr;
+                continue;
+            }
+
+            Position const* landing = GetSlipstreamLanding(SlotOf(_guid));
+            if (!landing)
+                landing = &SlipstreamLandingErtan;
+            for (uint32 spell : { SPELL_SLIPSTREAM_FIRST, SPELL_SLIPSTREAM_SECOND, SPELL_SLIPSTREAM_THIRD, SPELL_SLIPSTREAM_FOURTH, SPELL_SLIPSTREAM_LAST,
+                                  SPELL_SLIPSTREAM_ASAAD, SPELL_SLIPSTREAM_SHORTCUT_ALTAIRUS, SPELL_SLIPSTREAM_SHORTCUT_ASAAD })
+                who->RemoveAurasDueToSpell(spell);
+            who->ExitVehicle();
+            who->NearTeleportTo(landing->GetPositionX(), landing->GetPositionY(), landing->GetPositionZ(), landing->GetOrientation());
+            itr = _passengers.erase(itr);
+        }
     }
 
     void PassengerBoarded(Unit* who, int8 /*seatId*/, bool apply) override
     {
-        if (!apply)
+        if (!who)
             return;
+        if (!apply)
+        {
+            _passengers.erase(who->GetGUID());
+            return;
+        }
+        if (who->GetTypeId() == TYPEID_PLAYER)
+            _passengers[who->GetGUID()] = 0;
 
         for (AuraEffect const* effect : me->GetAuraEffectsByType(SPELL_AURA_CONTROL_VEHICLE))
         {
@@ -214,6 +307,8 @@ struct npc_slipstream : public NullCreatureAI
 private:
     InstanceScript* _instance;
     ObjectGuid _guid;
+    std::map<ObjectGuid, uint32> _passengers;
+    uint32 _checkTimer = 0;
 };
 
 // 45504 - Slipstream Landing Zone (can be converted to SAI later, whatever masters say)
@@ -241,6 +336,12 @@ struct npc_slipstream_landing_zone : public ScriptedAI
             {
                 case EVENT_EJECT_ALL_PASSENGERS:
                     DoCast(me, SPELL_GENERIC_EJECT_ALL_PASSENGERS);
+                    _events.ScheduleEvent(EVENT_EJECT_ALL_PASSENGERS + 100, 1s);   // Azimov : secours si le sort échoue
+                    break;
+                case EVENT_EJECT_ALL_PASSENGERS + 100:
+                    if (Vehicle* kit = me->GetVehicleKit())
+                        if (kit->GetAvailableSeatCount() < kit->Seats.size())
+                            kit->RemoveAllPassengers();
                     break;
                 default:
                     break;

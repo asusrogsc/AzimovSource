@@ -93,8 +93,11 @@ ObjectData const creatureData[] =
 
 enum Events
 {
-    EVENT_SUMMON_ZEPHYRS = 1
+    EVENT_SUMMON_ZEPHYRS = 1,
+    EVENT_ENSURE_SLIPSTREAMS        // Azimov : recrée les Slipstreams / zones d'arrivée absents de la base
 };
+
+Position const SlipstreamLandingZones[] = { SlipstreamLandingErtan, SlipstreamLandingAltairus };
 
 BossBoundaryData const boundaries =
 {
@@ -121,6 +124,7 @@ class instance_vortex_pinnacle : public InstanceMapScript
                 SummonGroundingFieldPrism(SecondPrismGroundingFieldTop, SecondPrismGroundingFieldPoints);
 
                 _events.ScheduleEvent(EVENT_SUMMON_ZEPHYRS, 1s);
+                _events.ScheduleEvent(EVENT_ENSURE_SLIPSTREAMS, 5s);
                 _collectedGoldenOrbs = 0;
             }
 
@@ -136,11 +140,24 @@ class instance_vortex_pinnacle : public InstanceMapScript
                     case NPC_AIR_CURRENT:
                         _airCurrentGUIDs.push_back(creature->GetGUID());
                         break;
+                    case NPC_SLIPSTREAM_LANDING_ZONE:
+                        _landingZoneGUIDs.push_back(creature->GetGUID());
+                        break;
                     case NPC_SLIPSTREAM:
                         for (SlipstreamVehicleData info : SlipStreamInfo)
                         {
-                            if (creature->GetExactDist2d(info.SpawnPosition) < 1.0f)
+                            // Azimov : 3 m de tolérance (1 m avant) ; un doublon au même endroit ne remplace plus le premier
+                            if (creature->GetExactDist2d(info.SpawnPosition) < 3.0f)
                             {
+                                if (Creature* existing = GetCreature(info.GuidDataId))
+                                    if (existing != creature && existing->IsInWorld())
+                                    {
+                                        creature->RemoveFlag(UNIT_NPC_FLAGS, UNIT_NPC_FLAG_SPELLCLICK);
+                                        creature->SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
+                                        creature->SetVisible(false);
+                                        break;
+                                    }
+
                                 /*
                                     Get rid of the old vehicleId and install a new vehicle kit based on the real one.
                                     We have to keep a vehicleId in the creature_template entry so the update_object packet
@@ -212,6 +229,10 @@ class instance_vortex_pinnacle : public InstanceMapScript
                 {
                     switch (eventId)
                     {
+                        case EVENT_ENSURE_SLIPSTREAMS:
+                            EnsureSlipstreams();
+                            _events.Repeat(5s);
+                            break;
                         case EVENT_SUMMON_ZEPHYRS:
                             if (instance->IsGridLoaded(SouthZephyrSummonLocation))
                                 if (TempSummon* zephyr = instance->SummonCreature(NPC_ZEPHYR, SouthZephyrSummonLocation, SummonCreatureExtraArgs().SetSummonDuration(18 * IN_MILLISECONDS)))
@@ -238,6 +259,33 @@ class instance_vortex_pinnacle : public InstanceMapScript
             }
 
         private:
+            // Azimov : si la base n'a pas un Slipstream (spawnMask, import, GUID…), on l'invoque à sa place
+            void EnsureSlipstreams()
+            {
+                if (instance->GetPlayers().isEmpty())
+                    return;
+
+                for (SlipstreamVehicleData const& info : SlipStreamInfo)
+                    if (!GetCreature(info.GuidDataId) && instance->IsGridLoaded(info.SpawnPosition))
+                        instance->SummonCreature(NPC_SLIPSTREAM, info.SpawnPosition);
+
+                for (Position const& pos : SlipstreamLandingZones)
+                {
+                    if (!instance->IsGridLoaded(pos))
+                        continue;
+                    bool found = false;
+                    for (ObjectGuid guid : _landingZoneGUIDs)
+                        if (Creature* zone = instance->GetCreature(guid))
+                            if (zone->GetExactDist2d(pos) < 10.0f)
+                            {
+                                found = true;
+                                break;
+                            }
+                    if (!found)
+                        instance->SummonCreature(NPC_SLIPSTREAM_LANDING_ZONE, pos);
+                }
+            }
+
             // Spawns Grounding Field prism
             void SummonGroundingFieldPrism(Position positionTop, const Position positionPoints[PrismGroundingFieldPoints])
             {
@@ -260,6 +308,7 @@ class instance_vortex_pinnacle : public InstanceMapScript
 
             EventMap _events;
             GuidVector _airCurrentGUIDs;
+            GuidVector _landingZoneGUIDs;
             uint8 _collectedGoldenOrbs;
         };
 

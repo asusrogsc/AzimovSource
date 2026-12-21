@@ -19,6 +19,7 @@
 #define DEF_VORTEX_PINNACLE_H
 
 #include "CreatureAIImpl.h"
+#include "Position.h"
 
 namespace VortexPinnacle
 {
@@ -51,6 +52,28 @@ enum DataTypes
 
     DATA_COLLECTED_GOLDEN_ORB
 };
+
+// Azimov (21/12/2026) : points d'arrivée des Slipstreams (= Slipstream Landing Zone / spell_target_position 89499, 89501, 95912).
+// Servent de secours si un joueur reste bloqué sur un Slipstream.
+Position const SlipstreamLandingErtan    = { -906.08f,  -176.514f, 664.505f, 2.86234f };
+Position const SlipstreamLandingAltairus = { -1193.67f,  472.835f, 634.865f, 0.5061455f };
+Position const SlipstreamLandingAsaad    = { -337.627f,   15.3073f, 626.979f, 0.0f };
+
+inline Position const* GetSlipstreamLanding(uint32 slot)
+{
+    switch (slot)
+    {
+        case DATA_SLIPSTREAM_ERTAN_1: case DATA_SLIPSTREAM_ERTAN_2: case DATA_SLIPSTREAM_ERTAN_3: case DATA_SLIPSTREAM_ENTRANCE_1:
+            return &SlipstreamLandingErtan;
+        case DATA_SLIPSTREAM_ALTAIRUS_1: case DATA_SLIPSTREAM_ALTAIRUS_2: case DATA_SLIPSTREAM_ALTAIRUS_3:
+        case DATA_SLIPSTREAM_ALTAIRUS_4: case DATA_SLIPSTREAM_ALTAIRUS_5: case DATA_SLIPSTREAM_ENTRANCE_2:
+            return &SlipstreamLandingAltairus;
+        case DATA_SLIPSTREAM_ASAAD_1:
+            return &SlipstreamLandingAsaad;
+        default:
+            return nullptr;
+    }
+}
 
 enum VPCreatureIds
 {
