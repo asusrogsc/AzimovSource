@@ -97,6 +97,7 @@ ObjectData const creatureData[] =
 
     { NPC_EXPEDITION_COMMANDER,     DATA_EXPEDITION_COMMANDER     },
     { NPC_RAZORSCALE_CONTROLLER,    DATA_RAZORSCALE_CONTROL       },
+    { NPC_HEART_OF_DECONSTRUCTOR,   DATA_XT002_HEART              },
     { NPC_SIF,                      DATA_SIF                      },
     { NPC_RUNIC_COLOSSUS,           DATA_RUNIC_COLOSSUS           },
     { NPC_RUNE_GIANT,               DATA_RUNE_GIANT               },
@@ -482,10 +483,6 @@ class instance_ulduar : public InstanceMapScript
                         LeviathanGateGUID = gameObject->GetGUID();
                         if (GetBossState(DATA_FLAME_LEVIATHAN) == DONE)
                             gameObject->SetGoState(GO_STATE_ACTIVE_ALTERNATIVE);
-                        break;
-                    case GO_MOLE_MACHINE:
-                        if (GetBossState(DATA_RAZORSCALE) == IN_PROGRESS)
-                            gameObject->SetGoState(GO_STATE_ACTIVE);
                         break;
                     case GO_BRAIN_ROOM_DOOR_1:
                         BrainRoomDoorGUIDs[0] = gameObject->GetGUID();

@@ -41,11 +41,15 @@
 #include "TemporarySummon.h"
 #include <vector>
 
+// Haut fait « Dévoreur d'Astre » (azimov_terrasse_hm.cpp) : 0 Azop, 1 Gunzou, 2 Nasmus, 3 Biloutte
+void AzimovTerrasseBossVaincu(Creature* boss, uint8 numero);
+
 namespace AzGunzou
 {
     constexpr uint32 NPC_FUT     = 1045303;
     constexpr uint32 NPC_SABLIER = 1045304;
     constexpr uint32 GO_SAC      = 990110;
+    constexpr uint32 GO_SAC_HM   = 990119;   // Héroïque : même sac, butin 416 (gameobject_loot_template 1045228)
 
     // Sorts du Spell.dbc de l'utilisateur (vérifiés le 17/12/2026)
     constexpr uint32 SPELL_CHOPE          = 50276;    // La chope de Chuck : dégâts physiques (cible)
@@ -594,7 +598,14 @@ namespace AzGunzou
             // Sac de butin posé devant lui
             Position sac = me->GetPosition();
             me->MovePosition(sac, 4.0f, 0.0f);
-            me->SummonGameObject(GO_SAC, sac, QuaternionData::fromEulerAnglesZYX(sac.GetOrientation(), 0.0f, 0.0f), 3600, GO_SUMMON_TIMED_DESPAWN);
+            QuaternionData const rotation = QuaternionData::fromEulerAnglesZYX(sac.GetOrientation(), 0.0f, 0.0f);
+            GameObject* butin = nullptr;
+            if (difficulte == uint32(DUNGEON_DIFFICULTY_HEROIC))
+                butin = me->SummonGameObject(GO_SAC_HM, sac, rotation, 3600, GO_SUMMON_TIMED_DESPAWN);
+            if (!butin)   // autres modes, ou SQL du butin héroïque pas encore passé
+                me->SummonGameObject(GO_SAC, sac, rotation, 3600, GO_SUMMON_TIMED_DESPAWN);
+
+            AzimovTerrasseBossVaincu(me, 1);
 
             Creature* boss = me;
             me->m_Events.AddEventAtOffset([boss]()

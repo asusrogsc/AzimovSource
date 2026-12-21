@@ -36,6 +36,9 @@
 #include "TemporarySummon.h"
 #include <vector>
 
+// Haut fait « Dévoreur d'Astre » (azimov_terrasse_hm.cpp) : 0 Azop, 1 Gunzou, 2 Nasmus, 3 Biloutte
+void AzimovTerrasseBossVaincu(Creature* boss, uint8 numero);
+
 namespace AzAzop
 {
     constexpr uint32 NPC_ECLAT = 1045300;
@@ -159,6 +162,7 @@ namespace AzAzop
 
         void JustDied(Unit* /*killer*/) override
         {
+            AzimovTerrasseBossVaincu(me, 0);
             Talk(TEXTE_MORT);
             _summons.DespawnAll();
             // La fin du donjon (outil Donjons) est donnée par Nasmus, le boss final

@@ -33,8 +33,6 @@ namespace Ulduar::Hodir
           Destroying of Toasty Fires
 */
 
-/* @todo Hodir aggro behavior is wonky. He gets set to _PASSIVE, but never to _AGGRESSIVE unless you kill an ice block which doesn't spawn unless you have*/
-
 enum HodirYells
 {
     SAY_AGGRO                                    = 0,
@@ -362,6 +360,8 @@ class boss_hodir : public CreatureScript
             {
                 BossAI::JustEngagedWith(who);
                 Talk(SAY_AGGRO);
+                // Azimov : il restait passif si un allie gele engageait le combat a sa place
+                me->SetReactState(REACT_AGGRESSIVE);
                 DoCast(me, SPELL_BITING_COLD, true);
 
                 gettingColdInHereTimer = 1000;
@@ -371,9 +371,9 @@ class boss_hodir : public CreatureScript
                 iCouldSayThatThisCacheWasRare = true;
 
                 events.ScheduleEvent(EVENT_ICICLE, 2000);
-                events.ScheduleEvent(EVENT_FREEZE, 25000);
+                events.ScheduleEvent(EVENT_FREEZE, urand(10000, 20000));
                 events.ScheduleEvent(EVENT_BLOWS, urand(60000, 65000));
-                events.ScheduleEvent(EVENT_FLASH_FREEZE, 45000);
+                events.ScheduleEvent(EVENT_FLASH_FREEZE, urand(45000, 60000));
                 events.ScheduleEvent(EVENT_RARE_CACHE, 180000);
                 events.ScheduleEvent(EVENT_BERSERK, 480000);
             }
@@ -437,7 +437,7 @@ class boss_hodir : public CreatureScript
                     {
                         case EVENT_FREEZE:
                             DoCastAOE(SPELL_FREEZE);
-                            events.ScheduleEvent(EVENT_FREEZE, urand(30000, 45000));
+                            events.ScheduleEvent(EVENT_FREEZE, urand(10000, 25000));
                             break;
                         case EVENT_ICICLE:
                             if (Unit* target = SelectTarget(SELECT_TARGET_RANDOM, 0, 100.0f, true))
@@ -461,7 +461,7 @@ class boss_hodir : public CreatureScript
                                 (*itr)->CastSpell(me, SPELL_FLASH_FREEZE_VISUAL, true);
                             FlashFreeze();
                             events.CancelEvent(EVENT_FLASH_FREEZE_EFFECT);
-                            events.ScheduleEvent(EVENT_FLASH_FREEZE, urand(25000, 35000));
+                            events.ScheduleEvent(EVENT_FLASH_FREEZE, urand(50000, 80000));
                             break;
                         }
                         case EVENT_BLOWS:

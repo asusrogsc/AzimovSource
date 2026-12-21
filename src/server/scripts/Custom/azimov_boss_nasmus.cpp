@@ -45,6 +45,9 @@
 #include <functional>
 #include <vector>
 
+// Haut fait « Dévoreur d'Astre » (azimov_terrasse_hm.cpp) : 0 Azop, 1 Gunzou, 2 Nasmus, 3 Biloutte
+void AzimovTerrasseBossVaincu(Creature* boss, uint8 numero);
+
 namespace AzNasmus
 {
     constexpr uint32 NPC_ASTRE      = 1045305;
@@ -272,6 +275,7 @@ namespace AzNasmus
 
         void JustDied(Unit* /*killer*/) override
         {
+            AzimovTerrasseBossVaincu(me, 2);
             ++_combat;
             Talk(TEXTE_MORT);
             _summons.DespawnAll();
