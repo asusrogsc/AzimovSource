@@ -1942,7 +1942,24 @@ enum ShadowyApparition
     SPELL_PRIEST_SHADOWY_APPARITION_DAMAGE  = 87532,
     NPC_PRIEST_SHADOWY_APPARITION           = 46954,
     SHADOWY_APPARITION_MAX                  = 4,
+    // Azimov : Robe des apparitions (légendaire torse) — bp de l'effet 0 = bonus de dégâts en %
+    SPELL_AZIMOV_ROBE_APPARITIONS_Q5        = 1002821,
+    SPELL_AZIMOV_ROBE_APPARITIONS_Q8        = 1002822,
+    SHADOWY_APPARITION_ROBE_BASE_CHANCE     = 4,
 };
+
+// Bonus de la Robe des apparitions : 0 = pas de robe, 5 = qualité 5, 8 = qualité 8
+static uint8 GetApparitionRobeTier(Unit const* priest, int32* damagePct = nullptr)
+{
+    for (auto [spellId, tier] : { std::pair<uint32, uint8>(SPELL_AZIMOV_ROBE_APPARITIONS_Q8, 8), std::pair<uint32, uint8>(SPELL_AZIMOV_ROBE_APPARITIONS_Q5, 5) })
+        if (AuraEffect const* robe = priest->GetAuraEffect(spellId, EFFECT_0))
+        {
+            if (damagePct)
+                *damagePct = robe->GetAmount();
+            return tier;
+        }
+    return 0;
+}
 
 // 589 - Mot de l'ombre : Douleur
 class spell_pri_shadow_word_pain_apparition : public AuraScript
@@ -1961,10 +1978,18 @@ class spell_pri_shadow_word_pain_apparition : public AuraScript
                 chance = talent->GetAmount();
                 break;
             }
+        uint8 robe = GetApparitionRobeTier(caster);
+        if (chance <= 0 && robe)
+            chance = SHADOWY_APPARITION_ROBE_BASE_CHANCE;
         if (chance <= 0)
             return;
         if (caster->isMoving())
             chance *= 5;
+        // Robe : x2 (qualité 5) ou x3 (qualité 8), à l'arrêt comme en mouvement
+        if (robe == 8)
+            chance *= 3;
+        else if (robe == 5)
+            chance *= 2;
         if (!roll_chance_i(chance))
             return;
 
@@ -1974,7 +1999,8 @@ class spell_pri_shadow_word_pain_apparition : public AuraScript
         for (Creature* apparition : apparitions)
             if (apparition->IsSummon() && apparition->ToTempSummon()->GetSummonerGUID() == caster->GetGUID())
                 ++count;
-        if (count >= SHADOWY_APPARITION_MAX)
+        uint32 maxCount = robe == 8 ? 8 : robe == 5 ? 6 : SHADOWY_APPARITION_MAX;
+        if (count >= maxCount)
             return;
 
         Position pos = caster->GetPosition();
@@ -2004,7 +2030,9 @@ struct npc_pri_shadowy_apparition : public ScriptedAI
         summoner->CastSpell(me, SPELL_PRIEST_SHADOWY_APPARITION_CLONE, true);
         DoCastSelf(SPELL_PRIEST_SHADOWY_APPARITION_VISUAL, true);
         me->SetWalk(true);
-        me->SetSpeedRate(MOVE_WALK, 1.0f);
+        // Robe des apparitions : vitesse x2 (qualité 5) ou x2,5 (qualité 8)
+        uint8 robe = GetApparitionRobeTier(summoner);
+        me->SetSpeedRate(MOVE_WALK, robe == 8 ? 2.5f : robe == 5 ? 2.0f : 1.0f);
     }
 
     void SetGUID(ObjectGuid const& guid, int32 /*id*/ = 0) override
@@ -2046,6 +2074,9 @@ struct npc_pri_shadowy_apparition : public ScriptedAI
             if (SpellInfo const* damageInfo = sSpellMgr->GetSpellInfo(SPELL_PRIEST_SHADOWY_APPARITION_DAMAGE))
             {
                 int32 bp = owner->CalculateSpellDamage(target, damageInfo, EFFECT_0);
+                int32 robePct = 0;
+                if (GetApparitionRobeTier(owner, &robePct) && robePct > 0)
+                    AddPct(bp, robePct);
                 me->CastSpell(target, SPELL_PRIEST_SHADOWY_APPARITION_DAMAGE, CastSpellExtraArgs(owner->GetGUID()).AddSpellBP0(bp));
             }
             Vanish();
