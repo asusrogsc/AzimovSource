@@ -492,9 +492,10 @@ namespace
                 do
                 {
                     Field* f = result->Fetch();
-                    FirstsCache.second.push_back(Clean(Trinity::StringFormat("F:%u~%s~%s~%s~%s", f[0].GetUInt32(),
+                    // les champs sont nettoyés un par un : la ligne garde ses séparateurs « ~ »
+                    FirstsCache.second.push_back(Trinity::StringFormat("F:%u~%s~%s~%s~%s", f[0].GetUInt32(),
                         Clean(f[1].GetString(), 40).c_str(), Clean(f[2].GetString(), 16).c_str(), Clean(f[3].GetString(), 40).c_str(),
-                        Clean(f[4].GetString(), 140).c_str()), 250));
+                        Clean(f[4].GetString(), 140).c_str()));
                 } while (result->NextRow());
             }
         }
