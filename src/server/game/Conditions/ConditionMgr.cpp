@@ -131,7 +131,16 @@ ConditionSourceInfo::ConditionSourceInfo(WorldObject* target0, WorldObject* targ
     mConditionTargets[0] = target0;
     mConditionTargets[1] = target1;
     mConditionTargets[2] = target2;
-    mConditionMap = target0 ? target0->GetMap() : nullptr;
+    // Azimov : un evenement SmartAI minute n'a pas de declencheur (target0 nul) : on prend la carte du PNJ ou de l'objet
+    mConditionMap = nullptr;
+    for (WorldObject* target : mConditionTargets)
+    {
+        if (target)
+        {
+            mConditionMap = target->FindMap();
+            break;
+        }
+    }
     mLastFailedCondition = nullptr;
 }
 
@@ -162,7 +171,7 @@ bool Condition::Meets(ConditionSourceInfo& sourceInfo) const
             break;
         case CONDITION_INSTANCE_INFO:
         {
-            if (map->IsDungeon())
+            if (map && map->IsDungeon())
             {
                 if (InstanceScript const* instance = ((InstanceMap*)map)->GetInstanceScript())
                 {
@@ -189,7 +198,7 @@ bool Condition::Meets(ConditionSourceInfo& sourceInfo) const
             break;
         }
         case CONDITION_MAPID:
-            condMeets = map->GetId() == ConditionValue1;
+            condMeets = map && map->GetId() == ConditionValue1;
             break;
         case CONDITION_WORLD_STATE:
         {
