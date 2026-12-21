@@ -106,6 +106,12 @@ namespace CustomStats
     TC_GAME_API void ApplyGatheringYield(Player const* player, Loot* loot, GatherSource source);
     TC_GAME_API uint32 RollCraftMultiplier(Player const* player, SpellInfo const* spellInfo);
 
+    // ---- Renfort des bots de champ de bataille (réglé par azimov_bots.cpp) ----
+    // donePct : dégâts, soins et boucliers faits en plus (%) ; takenReductionPct : dégâts subis en moins (%),
+    // négatif = dégâts subis en plus. S'applique aussi aux familiers du bot. Aucun effet sur les vrais joueurs.
+    TC_GAME_API void SetBotPower(uint32 guidLow, float donePct, float takenReductionPct);
+    TC_GAME_API void ClearBotPower(uint32 guidLow);
+
     // Message pour l'addon client "CustomStats" (feuille de personnage)
     TC_GAME_API void SendStatsToClient(Player* player);
 }

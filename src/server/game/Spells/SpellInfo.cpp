@@ -21,6 +21,7 @@
 #include "Creature.h"
 #include "DBCStores.h"
 #include "GameClient.h"
+#include "WorldSession.h"
 #include "GameTables.h"
 #include "InstanceScript.h"
 #include "Item.h"
@@ -36,6 +37,21 @@
 #include "SpellMgr.h"
 #include "TemporarySummon.h"
 #include "Vehicle.h"
+
+// Azimov : joueur qui porte les points de combo et la puissance sacrée : celui dont le client déplace le lanceur,
+// ou le lanceur lui-même si c'est un bot (personnage sans client, jamais « déplacé par un client »)
+static Player* AzimovResourceOwner(Unit const* unit)
+{
+    if (!unit)
+        return nullptr;
+    if (unit->IsMovedByClient())
+        return unit->GetGameClientMovingMe()->GetBasePlayer();
+    if (Player const* player = unit->ToPlayer())
+        if (player->GetSession() && player->GetSession()->IsBot())
+            return const_cast<Player*>(player);
+    return nullptr;
+}
+
 
 uint32 GetTargetFlagMask(SpellTargetObjectTypes objType)
 {
@@ -533,7 +549,7 @@ int32 SpellEffectInfo::CalcValue(WorldObject const* caster /*= nullptr*/, int32 
     {
         double comboDamage = CalcPointsPerResource(casterUnit);
         if (comboDamage != 0.0)
-            if (uint8 comboPoints = casterUnit->IsMovedByClient() ? casterUnit->GetGameClientMovingMe()->GetBasePlayer()->GetComboPoints() : 0)
+            if (uint8 comboPoints = AzimovResourceOwner(casterUnit) ? AzimovResourceOwner(casterUnit)->GetComboPoints() : 0)
                 value += comboDamage * comboPoints;
     }
 
@@ -3506,7 +3522,7 @@ int32 SpellInfo::CalcDuration(WorldObject const* caster /*= nullptr*/) const
     // Increase duration based on combo points
     if (HasAttribute(SPELL_ATTR1_FINISHING_MOVE_DURATION))
     {
-        if (uint8 comboPoints = unitCaster->IsMovedByClient() ? unitCaster->GetGameClientMovingMe()->GetBasePlayer()->GetComboPoints() : 0)
+        if (uint8 comboPoints = AzimovResourceOwner(unitCaster) ? AzimovResourceOwner(unitCaster)->GetComboPoints() : 0)
         {
             if (GetDuration() != GetMaxDuration() && GetDuration() != -1)
                 duration += int32((GetMaxDuration() - GetDuration()) * comboPoints / 5);

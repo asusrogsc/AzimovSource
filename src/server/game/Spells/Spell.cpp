@@ -68,6 +68,21 @@
 #include "WorldPacket.h"
 #include "WorldSession.h"
 
+// Azimov : joueur qui porte les points de combo et la puissance sacrée : celui dont le client déplace le lanceur,
+// ou le lanceur lui-même si c'est un bot (personnage sans client, jamais « déplacé par un client »)
+static Player* AzimovResourceOwner(Unit const* unit)
+{
+    if (!unit)
+        return nullptr;
+    if (unit->IsMovedByClient())
+        return unit->GetGameClientMovingMe()->GetBasePlayer();
+    if (Player const* player = unit->ToPlayer())
+        if (player->GetSession() && player->GetSession()->IsBot())
+            return const_cast<Player*>(player);
+    return nullptr;
+}
+
+
 extern SpellEffectHandlerFn SpellEffectHandlers[TOTAL_SPELL_EFFECTS];
 
 SpellDestination::SpellDestination()
@@ -4165,9 +4180,8 @@ void Spell::_handle_finish_phase()
 
     if (Unit* unitCaster = m_caster->ToUnit())
     {
-        if (unitCaster->IsMovedByClient())
+        if (Player* mover = AzimovResourceOwner(unitCaster))
         {
-            Player* mover = unitCaster->GetGameClientMovingMe()->GetBasePlayer();
             // Take for real after all targets are processed
             if (m_needComboPoints)
                 mover->ClearComboPoints();

@@ -19,6 +19,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <mutex>
+#include <unordered_map>
 
 namespace
 {
@@ -38,6 +40,22 @@ namespace
             return float(rating) * player->GetRatingMultiplier(CR_HASTE_MELEE);
 
         return float(rating) / ratingPerPercent;
+    }
+
+    // Renfort des bots : guid -> (dégâts faits %, dégâts subis en moins %)
+    std::mutex s_botLock;
+    std::unordered_map<uint32, std::pair<float, float>> s_botPower;
+
+    float BotPct(Unit const* unit, bool done)
+    {
+        Player const* owner = unit ? unit->GetCharmerOrOwnerPlayerOrPlayerItself() : nullptr;
+        if (!owner || !owner->GetSession() || !owner->GetSession()->IsBot())
+            return 0.0f;
+        std::lock_guard<std::mutex> guard(s_botLock);
+        auto itr = s_botPower.find(owner->GetGUID().GetCounter());
+        if (itr == s_botPower.end())
+            return 0.0f;
+        return done ? itr->second.first : itr->second.second;
     }
 
     // Le joueur qui "possède" l'unité (lui-même, ou le maître d'un familier/totem)
@@ -173,8 +191,25 @@ namespace CustomStats
         return RatingToPct(player, player->GetCustomVersatilityRating(), s_settings.Versatility.RatingPerPercent);
     }
 
+    void SetBotPower(uint32 guidLow, float donePct, float takenReductionPct)
+    {
+        std::lock_guard<std::mutex> guard(s_botLock);
+        s_botPower[guidLow] = { donePct, takenReductionPct };
+    }
+
+    void ClearBotPower(uint32 guidLow)
+    {
+        std::lock_guard<std::mutex> guard(s_botLock);
+        s_botPower.erase(guidLow);
+    }
+
     float ApplyVersatilityDone(Unit const* doer, Unit const* target, float amount, AmountKind kind)
     {
+        // Renfort des bots, indépendant de la Polyvalence (et appliqué une seule fois sur un bouclier)
+        if (amount > 0.0f && !(kind == AmountKind::Healing && s_inAbsorbCalculation))
+            if (float bot = BotPct(doer, true))
+                amount *= std::max(0.0f, 1.0f + bot / 100.0f);
+
         if (!s_settings.Versatility.Enabled || amount <= 0.0f)
             return amount;
 
@@ -206,6 +241,10 @@ namespace CustomStats
 
     float ApplyVersatilityTaken(Unit const* victim, Unit const* attacker, float amount)
     {
+        if (amount > 0.0f)
+            if (float bot = BotPct(victim, false))
+                amount *= std::max(0.0f, 1.0f - bot / 100.0f);
+
         if (!s_settings.Versatility.Enabled || amount <= 0.0f)
             return amount;
 
