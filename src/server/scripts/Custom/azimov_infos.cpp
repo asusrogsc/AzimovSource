@@ -489,14 +489,65 @@ namespace
             if (QueryResult result = CharacterDatabase.PQuery("SELECT date, nom, difficulte_nom, lieu, joueurs FROM azimov_premiers "
                 "ORDER BY date DESC LIMIT %u", FIRSTS_SHOWN))
             {
+                struct Row { uint32 date; std::string boss, difficulty, place; std::vector<std::string> names; };
+                std::vector<Row> rows;
+                std::set<std::string> allNames;
                 do
                 {
                     Field* f = result->Fetch();
-                    // les champs sont nettoyés un par un : la ligne garde ses séparateurs « ~ »
-                    FirstsCache.second.push_back(Trinity::StringFormat("F:%u~%s~%s~%s~%s", f[0].GetUInt32(),
-                        Clean(f[1].GetString(), 40).c_str(), Clean(f[2].GetString(), 16).c_str(), Clean(f[3].GetString(), 40).c_str(),
-                        Clean(f[4].GetString(), 140).c_str()));
+                    Row row{ f[0].GetUInt32(), f[1].GetString(), f[2].GetString(), f[3].GetString(), {} };
+                    std::string const list = f[4].GetString();
+                    size_t start = 0;
+                    while (start < list.size())
+                    {
+                        size_t end = list.find(", ", start);
+                        std::string name = list.substr(start, end == std::string::npos ? std::string::npos : end - start);
+                        if (!name.empty() && name != "...")
+                        {
+                            row.names.push_back(name);
+                            allNames.insert(name);
+                        }
+                        if (end == std::string::npos)
+                            break;
+                        start = end + 2;
+                    }
+                    rows.push_back(std::move(row));
                 } while (result->NextRow());
+
+                // classe de chaque joueur, pour la couleur dans la fenêtre (une seule requête)
+                std::map<std::string, uint32> classes;
+                std::string in;
+                for (std::string name : allNames)
+                {
+                    CharacterDatabase.EscapeString(name);
+                    in += (in.empty() ? "'" : ",'") + name + "'";
+                }
+                if (!in.empty())
+                    if (QueryResult found = CharacterDatabase.PQuery("SELECT name, class FROM characters WHERE name IN (%s)", in.c_str()))
+                    {
+                        do
+                            classes[(*found)[0].GetString()] = (*found)[1].GetUInt8();
+                        while (found->NextRow());
+                    }
+
+                // les champs sont nettoyés un par un : la ligne garde ses séparateurs « ~ » ; joueurs : « Nom#classe, Nom#classe »
+                for (Row const& row : rows)
+                {
+                    std::string who;
+                    for (std::string const& name : row.names)
+                    {
+                        auto itr = classes.find(name);
+                        std::string const part = Clean(name, 24) + (itr != classes.end() ? Trinity::StringFormat("#%u", itr->second) : "");
+                        if (who.size() + part.size() + 2 > 150)
+                        {
+                            who += ", ...";
+                            break;
+                        }
+                        who += (who.empty() ? "" : ", ") + part;
+                    }
+                    FirstsCache.second.push_back(Trinity::StringFormat("F:%u~%s~%s~%s~%s", row.date, Clean(row.boss, 36).c_str(),
+                        Clean(row.difficulty, 12).c_str(), Clean(row.place, 36).c_str(), who.c_str()));
+                }
             }
         }
         Send(player, "FR");
