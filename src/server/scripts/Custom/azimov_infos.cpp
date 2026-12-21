@@ -23,6 +23,8 @@
  *   Azimov.Infos.Boss     = "1045218,1045227,1045230,1045233"   boss custom comptés en plus des boss Blizzard
  *   Azimov.Infos.BossFin  = "1045230"                           boss custom qui terminent un donjon
  *   Azimov.Infos.Annonce  = 1                                   annonce des premiers du royaume à tout le serveur
+ *
+ * Commandes MJ (administrateur) : .premiers liste, .premiers supprimer <boss> [difficulté]
  */
 
 #include "ScriptMgr.h"
@@ -32,15 +34,18 @@
 #include "Creature.h"
 #include "DatabaseEnv.h"
 #include "GameTime.h"
+#include "RBAC.h"
 #include "Group.h"
 #include "Log.h"
 #include "Map.h"
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "StringFormat.h"
+#include "Util.h"
 #include "World.h"
 #include "WorldSession.h"
 #include <algorithm>
+#include <cstdlib>
 #include <map>
 #include <mutex>
 #include <set>
@@ -568,6 +573,115 @@ namespace
     }
 }
 
+// --- Commandes MJ : corriger la liste des premiers du royaume ---------------------------------------------
+//   .premiers liste                         les 50 derniers, avec le n° du boss et de la difficulté
+//   .premiers supprimer <boss> [difficulté] retire une entrée (toutes les difficultés du boss sans le 2e nombre) ;
+//                                           le prochain groupe qui tue ce boss redevient premier du royaume
+class azimov_infos_commands : public CommandScript
+{
+public:
+    azimov_infos_commands() : CommandScript("azimov_infos_commands") { }
+
+    std::vector<ChatCommand> GetCommands() const override
+    {
+        static std::vector<ChatCommand> premiersTable =
+        {
+            { "liste",     rbac::RBAC_PERM_COMMAND_RELOAD, true, &HandleListe,     "" },
+            { "supprimer", rbac::RBAC_PERM_COMMAND_RELOAD, true, &HandleSupprimer, "" },
+        };
+        static std::vector<ChatCommand> commandTable =
+        {
+            { "premiers", rbac::RBAC_PERM_COMMAND_RELOAD, true, nullptr, "", premiersTable },
+        };
+        return commandTable;
+    }
+
+    static bool HandleListe(ChatHandler* handler, char const* /*args*/)
+    {
+        if (!Enabled)
+        {
+            handler->SendSysMessage("Infos serveur désactivées (tables absentes).");
+            return true;
+        }
+        QueryResult result = CharacterDatabase.PQuery("SELECT boss, difficulte, nom, difficulte_nom, date, joueurs FROM azimov_premiers "
+            "ORDER BY date DESC LIMIT %u", FIRSTS_SHOWN);
+        if (!result)
+        {
+            handler->SendSysMessage("Aucun premier du royaume.");
+            return true;
+        }
+        handler->SendSysMessage("Boss / difficulté : nom (difficulté) - date - joueurs");
+        do
+        {
+            Field* f = result->Fetch();
+            handler->PSendSysMessage("%u %u : %s (%s) - %s - %s", f[0].GetUInt32(), uint32(f[1].GetUInt8()), f[2].GetString().c_str(),
+                f[3].GetString().c_str(), TimeToTimestampStr(time_t(f[4].GetUInt32())).c_str(), f[5].GetString().c_str());
+        } while (result->NextRow());
+        handler->SendSysMessage("Pour en retirer un : .premiers supprimer <boss> [difficulté]");
+        return true;
+    }
+
+    static bool HandleSupprimer(ChatHandler* handler, char const* args)
+    {
+        if (!Enabled)
+        {
+            handler->SendSysMessage("Infos serveur désactivées (tables absentes).");
+            return true;
+        }
+        if (!args || !*args)
+        {
+            handler->SendSysMessage("Utilisation : .premiers supprimer <boss> [difficulté] (voir .premiers liste)");
+            handler->SetSentErrorMessage(true);
+            return false;
+        }
+        std::string const text(args);
+        char* end = nullptr;
+        unsigned long const boss = std::strtoul(text.c_str(), &end, 10);
+        if (end == text.c_str() || !boss)
+        {
+            handler->SendSysMessage("Le n° du boss est un nombre (voir .premiers liste).");
+            handler->SetSentErrorMessage(true);
+            return false;
+        }
+        while (*end == ' ')
+            ++end;
+        bool const oneDifficulty = *end != '\0';
+        char* end2 = nullptr;
+        unsigned long const difficulty = oneDifficulty ? std::strtoul(end, &end2, 10) : 0;
+        if (oneDifficulty && (end2 == end || difficulty > 255))
+        {
+            handler->SendSysMessage("La difficulté est un nombre : 0-3 donjon, 10-13 raid, 20 monde.");
+            handler->SetSentErrorMessage(true);
+            return false;
+        }
+
+        std::string const where = oneDifficulty ? Trinity::StringFormat("boss = %u AND difficulte = %u", uint32(boss), uint32(difficulty))
+                                                : Trinity::StringFormat("boss = %u", uint32(boss));
+        QueryResult found = CharacterDatabase.PQuery("SELECT COUNT(*) FROM azimov_premiers WHERE %s", where.c_str());
+        uint64 const count = found ? (*found)[0].GetUInt64() : 0;
+        if (!count)
+        {
+            handler->SendSysMessage("Aucune entrée pour ce boss (voir .premiers liste).");
+            return true;
+        }
+        CharacterDatabase.DirectPExecute("DELETE FROM azimov_premiers WHERE %s", where.c_str());
+
+        {
+            std::lock_guard<std::mutex> guard(Lock);
+            for (auto itr = FirstsKnown.begin(); itr != FirstsKnown.end();)
+            {
+                if (itr->first == boss && (!oneDifficulty || itr->second == difficulty))
+                    itr = FirstsKnown.erase(itr);
+                else
+                    ++itr;
+            }
+            FirstsCache.first = 0;      // la fenêtre se met à jour tout de suite
+        }
+        handler->PSendSysMessage("%u entrée(s) retirée(s) des premiers du royaume.", uint32(count));
+        return true;
+    }
+};
+
 class azimov_infos_world : public WorldScript
 {
 public:
@@ -665,4 +779,5 @@ void AddSC_azimov_infos()
 {
     new azimov_infos_world();
     new azimov_infos_player();
+    new azimov_infos_commands();
 }

@@ -64,18 +64,19 @@ namespace AzBiloutte
     constexpr uint32 SON_AILES  = 9978;
 
     // ----- Réglages : Normal / Héroïque / Tourment -----
-    constexpr int32  DEGATS_BEC[3]         = {  60000,   90000,  150000 };   // en plus du coup normal
-    constexpr int32  DEGATS_SAIGNEMENT[3]  = {   8000,   12000,   20000 };   // par battement
-    constexpr int32  DEGATS_PIQUE[3]       = {  75000,  105000,  170000 };
-    constexpr int32  DEGATS_PLUME[3]       = {  50000,   75000,  120000 };
-    constexpr int32  DEGATS_ECRASEMENT[3]  = {  90000,  130000,  210000 };
-    constexpr int32  DEGATS_OURAGAN[3]     = {  30000,   45000,   80000 };   // par seconde
-    constexpr int32  DEGATS_COMETE[3]      = {  55000,   80000,  130000 };
-    constexpr int32  DEGATS_TONNEAU[3]     = {  50000,   70000,  110000 };
-    constexpr int32  DEGATS_ONDE[3]        = {  80000,  115000,  190000 };
+    // 21/12 : dégâts des techniques et des poussins ×1,5 (premier essai jugé trop léger)
+    constexpr int32  DEGATS_BEC[3]         = {   90000,  135000,  225000 };   // en plus du coup normal
+    constexpr int32  DEGATS_SAIGNEMENT[3]  = {   12000,   18000,   30000 };   // par battement
+    constexpr int32  DEGATS_PIQUE[3]       = {  112000,  158000,  255000 };
+    constexpr int32  DEGATS_PLUME[3]       = {   75000,  112000,  180000 };
+    constexpr int32  DEGATS_ECRASEMENT[3]  = {  135000,  195000,  315000 };
+    constexpr int32  DEGATS_OURAGAN[3]     = {   45000,   68000,  120000 };   // par seconde
+    constexpr int32  DEGATS_COMETE[3]      = {   82000,  120000,  195000 };
+    constexpr int32  DEGATS_TONNEAU[3]     = {   75000,  105000,  165000 };
+    constexpr int32  DEGATS_ONDE[3]        = {  120000,  172000,  285000 };
     constexpr uint32 PV_OEUF[3]            = { 300000,  600000, 1200000 };
     constexpr uint32 PV_POUSSIN[3]         = { 400000,  800000, 1600000 };
-    constexpr float  MELEE_POUSSIN[3]      = {   9000,   14000,   24000 };   // par coup, avant armure
+    constexpr float  MELEE_POUSSIN[3]      = {   13500,   21000,   36000 };   // par coup, avant armure
     constexpr uint8  NB_OEUFS[3]           = {      2,       3,       4 };
     constexpr uint32 ECLOSION_MS[3]        = {  14000,   12000,   10000 };
     constexpr uint32 FUREUR_MS[3]          = {  30000,   25000,   20000 };

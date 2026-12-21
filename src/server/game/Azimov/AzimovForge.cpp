@@ -84,6 +84,20 @@ namespace
         return tier <= 4 ? bonus[tier] : 0;
     }
 
+    // Nom de l'objet pour un lien : les objets chargés depuis azhotfixes n'ont souvent le nom que dans une seule
+    // langue (pas toujours celle du client ni celle par défaut du serveur) -> GetName renvoyait "" et le lien
+    // s'affichait « [] ». On prend la langue du joueur, sinon la première langue non vide.
+    std::string NomObjet(ItemTemplate const* proto, LocaleConstant locale)
+    {
+        if (char const* nom = proto->GetName(locale); nom && *nom)
+            return nom;
+        if (proto->ExtendedData && proto->ExtendedData->Display)
+            for (uint8 i = 0; i < TOTAL_LOCALES; ++i)
+                if (char const* nom = proto->ExtendedData->Display->Str[i]; nom && *nom)
+                    return nom;
+        return "Objet " + std::to_string(proto->GetId());
+    }
+
     char const* QualityColor(uint32 quality)
     {
         switch (quality)
@@ -165,7 +179,7 @@ void AzimovForge::Announce(Player* player, Item* item)
     LocaleConstant locale = player->GetSession()->GetSessionDbLocaleIndex();
     std::ostringstream link;
     link << "|c" << QualityColor(proto->GetQuality()) << "|Hitem:" << item->GetEntry() << ":0:0:0:0:0:0:0:0:0|h["
-         << proto->GetName(locale) << "]|h|r";
+         << NomObjet(proto, locale) << "]|h|r";
 
     std::ostringstream msg;
     msg << "|cffffd100" << TierName(tier) << " !|r " << link.str() << " (+" << TierBonus(tier) << " niveaux d'objet)";
