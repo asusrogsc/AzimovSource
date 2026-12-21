@@ -841,6 +841,15 @@ class spell_pri_renew : public AuraScript
     }
 };
 
+enum AzimovShadowPriest
+{
+    SPELL_PRIEST_AZ_SHADOW_WORD_PAIN    = 589,
+    SPELL_PRIEST_AZ_VAMPIRIC_TOUCH      = 34914,
+    SPELL_PRIEST_AZ_DEVOURING_PLAGUE    = 2944,
+    SPELL_PRIEST_AZ_GLYPH_OF_SPIRIT_TAP = 63237,
+    SPELL_PRIEST_AZ_SPIRIT_TAP_MANA     = 81301,
+};
+
 // 32379 - Shadow Word: Death
 class spell_pri_shadow_word_death : public SpellScript
 {
@@ -893,6 +902,16 @@ class spell_pri_shadow_word_death : public SpellScript
 
         if (!target || !caster || caster == target)
             return;
+
+        // Azimov : Glyphe de connexion spirituelle (63237, aura DUMMY jamais gérée) : tuer avec Mot de l'ombre : Mort
+        // une cible qui rapporte expérience ou honneur rend 12 % du mana en 12 s (81301)
+        if (!target->IsAlive())
+        {
+            if (Player* player = caster->ToPlayer())
+                if (player->HasAura(SPELL_PRIEST_AZ_GLYPH_OF_SPIRIT_TAP) && player->isHonorOrXPTarget(target))
+                    player->CastSpell(player, SPELL_PRIEST_AZ_SPIRIT_TAP_MANA, true);
+            return;
+        }
 
         if (AuraEffect const* glyphEffect = caster->GetDummyAuraEffect(SPELLFAMILY_PRIEST, PRIEST_ICON_ID_GLYPH_OF_SHADOW_WORD_DEATH, EFFECT_0))
         {
@@ -1767,9 +1786,23 @@ class spell_pri_mind_spike : public SpellScript
         }
     }
 
+    // Azimov : effet 2 (DUMMY) jamais géré : Pointe mentale retire les dégâts sur la durée du prêtre sur la cible
+    // (Mot de l'ombre : Douleur, Toucher vampirique, Peste dévorante), comme l'indique l'infobulle 4.3.4
+    void HandleRemoveDots()
+    {
+        Unit* caster = GetCaster();
+        Unit* target = GetHitUnit();
+        if (!caster || !target)
+            return;
+
+        for (uint32 spellId : { SPELL_PRIEST_AZ_SHADOW_WORD_PAIN, SPELL_PRIEST_AZ_VAMPIRIC_TOUCH, SPELL_PRIEST_AZ_DEVOURING_PLAGUE })
+            target->RemoveAurasDueToSpell(spellId, caster->GetGUID());
+    }
+
     void Register() override
     {
         OnEffectHitTarget.Register(&spell_pri_mind_spike::HandleDamageBonus, EFFECT_0, SPELL_EFFECT_SCHOOL_DAMAGE);
+        AfterHit.Register(&spell_pri_mind_spike::HandleRemoveDots);
     }
 };
 
@@ -2006,7 +2039,15 @@ struct npc_pri_shadowy_apparition : public ScriptedAI
 
         if (me->IsWithinDist(target, 2.0f, false) || me->IsWithinMeleeRange(target))
         {
-            owner->CastSpell(target, SPELL_PRIEST_SHADOWY_APPARITION_DAMAGE, true);
+            // Azimov : 87532 a une portée de mêlée (RangeIndex 2) : lancé par le prêtre à distance, il échouait
+            // (SPELL_FAILED_OUT_OF_RANGE) et l'apparition ne faisait aucun dégât. L'apparition le lance donc elle-même,
+            // avec le prêtre comme lanceur d'origine : puissance des sorts, toucher et critique du prêtre, et le journal
+            // de combat (Skada) attribue les dégâts au prêtre. Les points de base sont calculés au niveau du prêtre.
+            if (SpellInfo const* damageInfo = sSpellMgr->GetSpellInfo(SPELL_PRIEST_SHADOWY_APPARITION_DAMAGE))
+            {
+                int32 bp = owner->CalculateSpellDamage(target, damageInfo, EFFECT_0);
+                me->CastSpell(target, SPELL_PRIEST_SHADOWY_APPARITION_DAMAGE, CastSpellExtraArgs(owner->GetGUID()).AddSpellBP0(bp));
+            }
             Vanish();
         }
         else if (me->GetMotionMaster()->GetCurrentMovementGeneratorType() != FOLLOW_MOTION_TYPE)
