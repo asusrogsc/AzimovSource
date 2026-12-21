@@ -15,6 +15,8 @@
  *
  * Palier 60 (16/12/2026) : haut fait 10011 + titre 298 « Porteur de l'Aura », difficulté Tourment débloquée
  * (vérifiée dans cs_instance.cpp et MiscHandler.cpp via Player::GetAzimovAuraTier).
+ * Palier 80 (21/12/2026) : haut fait 10013 « Ailes de lumière » ; les Ailes divines (1000212) se choisissent dans le menu Ailes
+ * de l'onglet Azimov (azimov_talents.cpp, qui lit le palier via Player::GetAzimovAuraTier). Ailes de papillon (1000213) au palier 90.
  * Palier 70 (20/12/2026) : haut fait 10012 + monture Serres-de-Flammes sacrées (sort 1002727), redonnés à chaque personnage du compte.
  * Au-delà de 60 : Endurance de l'Aura = +0,25 % de points de vie max par palier, 10 % au palier 100
  * (Player::SetAzimovHealthMult, appliqué dans Player::UpdateMaxHealth).
@@ -99,6 +101,10 @@ namespace
         uint32 MountTier            = 70;
         uint32 MountAchievement     = 10012;  // 0 = pas de haut fait
         uint32 MountSpell           = 1002727; // Serres-de-Flammes sacrées, 0 = pas de monture
+
+        // Palier 80 : Ailes divines (le choix des ailes se fait dans azimov_talents.cpp)
+        uint32 WingsTier            = 80;     // 0 = désactivé (même clé que azimov_talents.cpp)
+        uint32 WingsAchievement     = 10013;  // 0 = pas de haut fait
     };
 
     PowerSettings s_cfg;
@@ -239,6 +245,16 @@ namespace
         return false;
     }
 
+    // Palier 80 : haut fait des Ailes divines (une seule fois par personnage)
+    void GiveWingsReward(Player* player, uint32 tier)
+    {
+        if (!s_cfg.Enabled || !s_cfg.WingsTier || tier < s_cfg.WingsTier || !s_cfg.WingsAchievement)
+            return;
+        if (AchievementEntry const* achievement = sAchievementStore.LookupEntry(s_cfg.WingsAchievement))
+            if (!player->HasAchieved(achievement->ID))
+                player->CompletedAchievement(achievement);
+    }
+
     // Aura d'affichage : 1 charge par % d'XP
     void RefreshAura(Player* player, uint32 xpPct)
     {
@@ -312,6 +328,7 @@ namespace
 
         bool newTitle = GiveTierRewards(player, tier);
         bool newMount = GiveMountReward(player, tier);
+        GiveWingsReward(player, tier);
 
         if (announce && s_cfg.AnnounceTierUp && old.initialized && tier > old.tier)
         {
@@ -331,6 +348,11 @@ namespace
                     "Chaque palier suivant ajoute +%s%% de points de vie (jusqu'à %s%%).",
                     s_cfg.RewardTier, FormatPct(s_cfg.HealthPctPerTier).c_str(), FormatPct(s_cfg.HealthMaxPct).c_str());
         }
+
+        if (announce && s_cfg.AnnounceTierUp && old.initialized && s_cfg.WingsTier && old.tier < s_cfg.WingsTier && tier >= s_cfg.WingsTier)
+            ChatHandler(player->GetSession()).PSendSysMessage(
+                "|cffff8000[Puissance Azimov]|r Palier %u : les |cffffd700Ailes divines|r sont débloquées ! Choisissez-les avec le bouton Ailes de l'onglet Azimov.",
+                s_cfg.WingsTier);
 
         if (newMount)
             if (SpellInfo const* mount = sSpellMgr->GetSpellInfo(s_cfg.MountSpell))
@@ -418,6 +440,8 @@ namespace
         c.MountTier          = sConfigMgr->GetIntDefault("Azimov.Puissance.Monture.Palier", 70);
         c.MountAchievement   = sConfigMgr->GetIntDefault("Azimov.Puissance.Monture.HautFait", 10012);
         c.MountSpell         = sConfigMgr->GetIntDefault("Azimov.Puissance.Monture.Sort", 1002727);
+        c.WingsTier          = std::max(0, sConfigMgr->GetIntDefault("Azimov.Puissance.Ailes.Palier", 80));
+        c.WingsAchievement   = sConfigMgr->GetIntDefault("Azimov.Puissance.Ailes.HautFait", 10013);
         c.HealthStartTier    = sConfigMgr->GetIntDefault("Azimov.Puissance.Endurance.DebutPalier", 60);
         c.HealthPctPerTier   = sConfigMgr->GetFloatDefault("Azimov.Puissance.Endurance.ParPalier", 0.25f);
         c.HealthMaxPct       = sConfigMgr->GetFloatDefault("Azimov.Puissance.Endurance.Max", 10.0f);

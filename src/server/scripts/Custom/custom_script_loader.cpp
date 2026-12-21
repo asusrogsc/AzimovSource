@@ -76,7 +76,6 @@ void AddSC_azimov_boss_nasmus();
 void AddSC_azimov_boss_biloutte();
 void AddSC_azimov_boutique();
 void AddSC_azimov_infos();
-void AddSC_afk_enigmes();
 void AddSC_azimov_bots();
 
 void AddCustomScripts()
@@ -137,6 +136,5 @@ void AddCustomScripts()
 	AddSC_azimov_boss_biloutte();
 	AddSC_azimov_boutique();
 	AddSC_azimov_infos();
-	AddSC_afk_enigmes();
 	AddSC_azimov_bots();
 }

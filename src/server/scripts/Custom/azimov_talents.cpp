@@ -167,6 +167,31 @@ namespace
         return sConfigMgr->GetIntDefault(key, def);
     }
 
+    // Ailes de l'Aura (21/12/2026) : débloquées par le palier de Puissance de l'Aura Azimov du compte, pas par le prestige
+    struct AuraWing { uint32 spell; char const* key; int32 defTier; };
+    AuraWing const AURA_WINGS[] = {
+        { 1000212, "Azimov.Puissance.Ailes.Palier", 80 },            // Ailes divines
+        { 1000213, "Azimov.Puissance.AilesPapillon.Palier", 90 },    // Ailes de papillon
+    };
+
+    uint32 AuraWingTier(AuraWing const& w) { return uint32(std::max(0, PCfg(w.key, w.defTier))); }   // 0 = désactivées
+
+    bool IsAuraWing(uint32 spellId)
+    {
+        for (AuraWing const& w : AURA_WINGS)
+            if (w.spell == spellId)
+                return true;
+        return false;
+    }
+
+    bool AuraWingUnlocked(Player const* player, uint32 spellId)
+    {
+        for (AuraWing const& w : AURA_WINGS)
+            if (w.spell == spellId)
+                return AuraWingTier(w) && player->GetAzimovAuraTier() >= AuraWingTier(w);
+        return false;
+    }
+
     uint8 PrestigeMax()     { return uint8(std::max(1, std::min(PCfg("Azimov.Prestige.Max", 10), 50))); }
     uint32 BuffSpell()      { return uint32(PCfg("Azimov.Prestige.SortBuff", 1000211)); }
     int32 PowerPctPer()     { return PCfg("Azimov.Prestige.Puissance.Pct", 10); }
@@ -200,7 +225,7 @@ namespace
 
     bool IsWing(uint32 spellId)
     {
-        return std::find(std::begin(WINGS), std::end(WINGS), spellId) != std::end(WINGS);
+        return std::find(std::begin(WINGS), std::end(WINGS), spellId) != std::end(WINGS) || IsAuraWing(spellId);
     }
 
     AzTalent const* GetTalent(uint32 id)
@@ -721,6 +746,16 @@ namespace
         snprintf(prestige, sizeof(prestige), "P:%u:%u:%u:%u:%u:%d:%d:%d", p.level, PrestigeMax(), CostPct(p.level), p.wings,
             UnlockedWings(p.level), PowerPctPer() * int32(p.level), GoldPctPer() * int32(p.level), StatsPctPer() * int32(p.level));
         Send(player, prestige);
+        // Ailes de l'Aura : "X:<sort>:<palier>,..." (le palier actuel du compte arrive par le préfixe AZPOW)
+        std::string aura = "X:";
+        for (AuraWing const& w : AURA_WINGS)
+            if (uint32 tier = AuraWingTier(w))
+            {
+                if (aura.size() > 2)
+                    aura += ",";
+                aura += std::to_string(w.spell) + ":" + std::to_string(tier);
+            }
+        Send(player, aura);
         Send(player, "F");
     }
 
@@ -880,6 +915,9 @@ namespace
         for (uint32 wing : WINGS)
             if (wing != p.wings)
                 player->RemoveAurasDueToSpell(wing);
+        for (AuraWing const& w : AURA_WINGS)
+            if (w.spell != p.wings)
+                player->RemoveAurasDueToSpell(w.spell);
         if (p.wings && sSpellMgr->GetSpellInfo(p.wings) && !player->HasAura(p.wings))
             if (Aura* aura = player->AddAura(p.wings, player))
             {
@@ -977,7 +1015,15 @@ namespace
     {
         ObjectGuid::LowType guid = player->GetGUID().GetCounter();
         AzPrestige p = GetPrestige(guid);
-        if (spellId)
+        if (spellId && IsAuraWing(spellId))
+        {
+            if (!AuraWingUnlocked(player, spellId))
+            {
+                Notify(player, "Ces ailes ne sont pas encore débloquées.");
+                return;
+            }
+        }
+        else if (spellId)
         {
             uint32 const unlocked = UnlockedWings(p.level);
             auto itr = std::find(std::begin(WINGS), std::end(WINGS), spellId);
@@ -1167,7 +1213,7 @@ public:
         uint8 level = uint8(std::min<unsigned long>(strtoul(args, nullptr, 10), PrestigeMax()));
         AzPrestige p = GetPrestige(target->GetGUID().GetCounter());
         p.level = level;
-        if (p.wings && (std::find(std::begin(WINGS), std::end(WINGS), p.wings) - std::begin(WINGS)) >= int32(UnlockedWings(level)))
+        if (p.wings && !IsAuraWing(p.wings) && (std::find(std::begin(WINGS), std::end(WINGS), p.wings) - std::begin(WINGS)) >= int32(UnlockedWings(level)))
             p.wings = 0;
         SavePrestige(target->GetGUID().GetCounter(), p);
         ApplyStats(target);
