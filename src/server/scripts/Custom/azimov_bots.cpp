@@ -1,5 +1,5 @@
 /*
- * Azimov - Bots joueurs : équipes complètes au Goulet des Chanteguerres.
+ * Azimov - Bots joueurs : équipes complètes au Goulet des Chanteguerres et au Bassin Arathi.
  *
  * - Un bot est un vrai personnage (Player) dont la session n'a pas de client (WorldSession::SetBot).
  * - 30 comptes : AZBOT1 à AZBOT20 = guerrier Armes, prêtre Sacré, mage Givre, paladin Vindicte, chasseur
@@ -9,15 +9,20 @@
  * - Équipement JcJ choisi parmi les objets du serveur (niveau réglable), enchanté, serti, avec glyphes.
  * - Renfort adaptatif : à chaque partie, les bots gagnent (ou perdent) des dégâts / soins et de la résistance
  *   selon l'écart entre le niveau d'objets moyen des vrais joueurs du champ de bataille et le leur.
- * - Hors champ de bataille, tous sont déconnectés. Un joueur qui attend le Goulet depuis 2 minutes fait
- *   lancer la partie, même seul : les bots complètent les deux équipes et cèdent leur place aux vrais joueurs.
+ * - Hors champ de bataille, tous sont déconnectés. Un joueur qui attend le Goulet ou le Bassin Arathi depuis
+ *   2 minutes fait lancer la partie, même seul : les bots complètent les deux équipes et cèdent leur place aux
+ *   vrais joueurs.
+ * - Bassin Arathi : les attaquants prennent les bases dans l'ordre de leur camp (deux groupes), restent sur une
+ *   base qu'ils viennent d'attaquer jusqu'à sa prise, reprennent les bases attaquées par l'ennemi ; mages,
+ *   démonistes et premier chasseur gardent les bases tenues ; les soigneurs accompagnent les attaquants.
  * - Guerriers, paladins et second chasseur attaquent, mages et premier chasseur gardent la base, les prêtres
  *   suivent et soignent (joueurs compris) : un avec le porteur du drapeau, l'autre avec le reste de l'attaque.
  *
  * worldserver.conf (facultatif) :
  *   Azimov.Bots.Actif   = 1     arrivée automatique (0 = jamais)
- *   Azimov.Bots.Equipe  = 10    taille des équipes à compléter (1 à 10)
- *   Azimov.Bots.Attente = 120   secondes d'attente dans la file avant de lancer un Goulet incomplet (0 = jamais)
+ *   Azimov.Bots.Equipe  = 10    taille des équipes à compléter au Goulet (1 à 10)
+ *   Azimov.Bots.Equipe.Arathi = 15  taille des équipes à compléter au Bassin Arathi (1 à 15)
+ *   Azimov.Bots.Attente = 120   secondes d'attente dans la file avant de lancer une partie incomplète (0 = jamais)
  *   Azimov.Bots.Delai   = 5     secondes entre l'entrée du premier joueur et l'arrivée des bots
  *   Azimov.Bots.Honneur = 25    pourcentage d'honneur gagné contre des bots
  *   Azimov.Bots.Ilvl.Min = 318  niveau d'objet minimal de l'équipement des bots
@@ -40,6 +45,7 @@
 #include "AccountMgr.h"
 #include "Battleground.h"
 #include "BattlegroundMgr.h"
+#include "BattlegroundAB.h"
 #include "BattlegroundWS.h"
 #include "CharacterCache.h"
 #include "Chat.h"
@@ -58,6 +64,7 @@
 #include "MoveSpline.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
+#include "PathGenerator.h"
 #include "Pet.h"
 #include "Player.h"
 #include "Random.h"
@@ -82,6 +89,7 @@ namespace AzimovBots
 uint32 const BOT_COUNT        = 30;
 uint32 const OLD_BOT_COUNT    = 20;     // AZBOT1-20 : les 5 premières classes ; AZBOT21-30 : les 5 suivantes
 uint32 const WARSONG_MAP      = 489;
+uint32 const ARATHI_MAP       = 529;
 uint32 const THINK_INTERVAL   = 200;    // ms
 uint8 const  BOT_LEVEL        = 85;
 uint32 const GEAR_ENTRY_MAX   = 80000;  // au-delà : objets custom
@@ -880,10 +888,43 @@ namespace Setup
     }
 }
 
+// Porteur du drapeau d'un camp (Goulet seulement)
+static ObjectGuid FlagCarrier(Battleground* bg, uint8 team)
+{
+    if (bg->GetMapId() == WARSONG_MAP)
+        return static_cast<BattlegroundWS*>(bg)->GetFlagPickerGUID(team);
+    return ObjectGuid::Empty;
+}
+
+// Itinéraire par les maillages de déplacement (mmaps) : sert hors du Goulet. Le chemin est limité en longueur :
+// un chemin partiel est suivi jusqu'au bout puis recalculé depuis là. Points intermédiaires espacés de 8 m au moins.
+static std::vector<NavNode> BuildPath(Player* me, NavNode const& to)
+{
+    std::vector<NavNode> route;
+    PathGenerator path(me);
+    path.CalculatePath(to.x, to.y, to.z, false);
+    if (!(path.GetPathType() & (PATHFIND_NOPATH | PATHFIND_NOT_USING_PATH)))
+    {
+        NavNode last = ToNode(*me);
+        for (G3D::Vector3 const& point : path.GetPath())
+        {
+            NavNode const node = { point.x, point.y, point.z };
+            if (Dist(last, node) >= 8.0f)
+            {
+                route.push_back(node);
+                last = node;
+            }
+        }
+    }
+    if (route.empty() || Dist(route.back(), to) > 1.0f)
+        route.push_back(to);
+    return route;
+}
+
 // ---------------------------------------------------------------------------------------------------------
-// Intelligence d'un bot dans le Goulet
+// Intelligence d'un bot (Goulet, Bassin Arathi)
 // ---------------------------------------------------------------------------------------------------------
-class WarsongBrain
+class BotBrain
 {
 public:
     void Reset(Player* me)
@@ -904,14 +945,17 @@ public:
         _startDelay = 0;
         _canStop = true;
         _goal = "attend";
+        _captureStart = _captureBlock = 0;
         NewLife();
     }
 
     char const* Goal() const { return _goal; }
 
-    void Think(Player* me, BattlegroundWS* bg)
+    void Think(Player* me, Battleground* bg)
     {
         _now = GameTime::GetGameTimeMS();
+        BattlegroundWS* const ws = bg->GetMapId() == WARSONG_MAP ? static_cast<BattlegroundWS*>(bg) : nullptr;
+        BattlegroundAB* const ab = bg->GetMapId() == ARATHI_MAP ? static_cast<BattlegroundAB*>(bg) : nullptr;
 
         if (me->IsBeingTeleported() || !me->IsInWorld())
         {
@@ -941,7 +985,7 @@ public:
             if (me->HasUnitState(UNIT_STATE_FLEEING) && ((me->getClass() == CLASS_WARRIOR && TryCast(me, me, 18499, true))   // Rage berserker
                 || (me->getClass() == CLASS_DEATH_KNIGHT && TryCast(me, me, 49039, true))))                                 // Changeliche
                 return;
-            UseTrinket(me, started && bg->GetFlagPickerGUID(theirs) == me->GetGUID());
+            UseTrinket(me, started && ws && ws->GetFlagPickerGUID(theirs) == me->GetGUID());
             return;
         }
         _controlledSince = 0;
@@ -962,10 +1006,13 @@ public:
         if (_now < _startDelay)
             return;
 
-        UseFlags(me, bg, mine, theirs);
-        bool const carrying = bg->GetFlagPickerGUID(theirs) == me->GetGUID();
+        if (ws)
+            UseFlags(me, ws, mine, theirs);
+        else if (ab && UseBanners(me, ab, mine, theirs))
+            return;                     // prise d'une bannière en cours : immobile
+        bool const carrying = ws && ws->GetFlagPickerGUID(theirs) == me->GetGUID();
 
-        Objective const objective = ChooseObjective(me, bg, mine, theirs, carrying);
+        Objective const objective = ws ? ChooseObjective(me, ws, mine, theirs, carrying) : ChooseObjectiveAB(me, ab, mine, theirs);
         _goal = objective.Name;
 
         Player* enemy = ChooseEnemy(me, bg, mine, theirs);
@@ -1071,7 +1118,7 @@ private:
     }
 
     // --- mort ---------------------------------------------------------------------------------------------
-    void HandleDeath(Player* me, BattlegroundWS* bg)
+    void HandleDeath(Player* me, Battleground* bg)
     {
         _goal = "mort, attend l'ange";
         _move = MOVE_NONE;
@@ -1115,7 +1162,9 @@ private:
         if (_queuedAt && _now - _queuedAt < 35000)
             return;
 
-        Creature* guide = bg->GetBGCreature(me->GetBGTeam() == HORDE ? WS_SPIRIT_MAIN_HORDE : WS_SPIRIT_MAIN_ALLIANCE, false);
+        Creature* guide = bg->GetMapId() == WARSONG_MAP
+            ? bg->GetBGCreature(me->GetBGTeam() == HORDE ? WS_SPIRIT_MAIN_HORDE : WS_SPIRIT_MAIN_ALLIANCE, false)
+            : me->FindNearestCreature(me->GetBGTeam() == HORDE ? BG_CREATURE_ENTRY_H_SPIRITGUIDE : BG_CREATURE_ENTRY_A_SPIRITGUIDE, 40.0f);
         if (!guide)
             return;
         if (me->IsWithinDistInMap(guide, 20.0f))
@@ -1347,7 +1396,7 @@ private:
     }
 
     // Rang parmi les bots alliés de la même classe (0 = premier) : sert à répartir les rôles entre eux
-    static uint32 ClassRank(Player* bot, BattlegroundWS* bg, uint8 team)
+    static uint32 ClassRank(Player* bot, Battleground* bg, uint8 team)
     {
         uint32 rank = 0;
         for (auto const& itr : bg->GetPlayers())
@@ -1362,7 +1411,7 @@ private:
     }
 
     // Rang parmi les bots soigneurs alliés, toutes classes : le premier suit le porteur du drapeau
-    static uint32 HealerRank(Player* bot, BattlegroundWS* bg, uint8 team)
+    static uint32 HealerRank(Player* bot, Battleground* bg, uint8 team)
     {
         uint32 rank = 0;
         for (auto const& itr : bg->GetPlayers())
@@ -1377,13 +1426,13 @@ private:
     }
 
     // Les mages, les démonistes et le premier chasseur gardent la base, les autres chasseurs attaquent
-    static bool GuardsBase(Player* bot, BattlegroundWS* bg, uint8 team)
+    static bool GuardsBase(Player* bot, Battleground* bg, uint8 team)
     {
         return ClassInfoFor(bot->getClass()).Defender && (bot->getClass() != CLASS_HUNTER || ClassRank(bot, bg, team) == 0);
     }
 
     // Allié à accompagner pour le soigneur : le plus proche qui ne garde pas la base
-    static Player* FindEscort(Player* me, BattlegroundWS* bg, uint8 mine, Player* except)
+    static Player* FindEscort(Player* me, Battleground* bg, uint8 mine, Player* except)
     {
         Player* best = nullptr;
         float bestDist = 1000.0f;
@@ -1404,6 +1453,183 @@ private:
             }
         }
         return best;
+    }
+
+    // --- Bassin Arathi -------------------------------------------------------------------------------------
+    // État d'une base (BattlegroundAB::m_Nodes) : 0 neutre, 1 / 2 attaquée par l'Alliance / la Horde,
+    // 3 / 4 tenue par l'Alliance / la Horde.
+    static bool NodeHeld(uint8 state, uint8 team) { return state == (team == TEAM_ALLIANCE ? BG_AB_NODE_STATUS_ALLY_OCCUPIED : BG_AB_NODE_STATUS_HORDE_OCCUPIED); }
+    static bool NodeTaking(uint8 state, uint8 team) { return state == (team == TEAM_ALLIANCE ? BG_AB_NODE_STATUS_ALLY_CONTESTED : BG_AB_NODE_STATUS_HORDE_CONTESTED); }
+    static bool NodeClickable(uint8 state, uint8 team) { return state == BG_AB_NODE_TYPE_NEUTRAL || NodeHeld(state, 1 - team) || NodeTaking(state, 1 - team); }
+
+    // Ordre de prise : d'abord les bases proches de son camp, la forge au milieu
+    static uint8 const* NodeOrder(uint8 team)
+    {
+        static uint8 const alliance[BG_AB_DYNAMIC_NODES_COUNT] = { BG_AB_NODE_STABLES, BG_AB_NODE_BLACKSMITH, BG_AB_NODE_LUMBER_MILL, BG_AB_NODE_GOLD_MINE, BG_AB_NODE_FARM };
+        static uint8 const horde[BG_AB_DYNAMIC_NODES_COUNT] = { BG_AB_NODE_FARM, BG_AB_NODE_BLACKSMITH, BG_AB_NODE_GOLD_MINE, BG_AB_NODE_LUMBER_MILL, BG_AB_NODE_STABLES };
+        return team == TEAM_ALLIANCE ? alliance : horde;
+    }
+
+    static NavNode NodePos(uint8 node) { return ToNode(BG_AB_NodePositions[node]); }
+
+    // Bannière actuellement posée sur une base
+    static GameObject* Banner(Player* me, BattlegroundAB* bg, uint8 node)
+    {
+        for (uint8 type = BG_AB_OBJECT_BANNER_NEUTRAL; type <= BG_AB_OBJECT_BANNER_HORDE; ++type)
+            if (GameObject* banner = me->GetMap()->GetGameObject(bg->BgObjects[node * 8 + type]))
+                if (banner->isSpawned())
+                    return banner;
+        return nullptr;
+    }
+
+    // Rang parmi les bots attaquants alliés (ni soigneurs ni gardiens) : répartit l'attaque en deux groupes
+    static uint32 AttackerRank(Player* bot, Battleground* bg, uint8 team)
+    {
+        uint32 rank = 0;
+        for (auto const& itr : bg->GetPlayers())
+        {
+            if (itr.second.Team != TeamId[team] || !(itr.first < bot->GetGUID()))
+                continue;
+            Player* ally = FindInBattleground(bot, itr.first);
+            if (ally && ally->GetSession()->IsBot() && !ClassInfoFor(ally->getClass()).Healer && !GuardsBase(ally, bg, team))
+                ++rank;
+        }
+        return rank;
+    }
+
+    // Prise d'une bannière : 1,5 s immobile à côté, comme l'incantation d'un joueur ; un coup reçu l'interrompt.
+    // Vrai = prise en cours (le bot ne fait rien d'autre).
+    bool UseBanners(Player* me, BattlegroundAB* bg, uint8 mine, uint8 /*theirs*/)
+    {
+        if (bg->GetStatus() != STATUS_IN_PROGRESS || _info->Healer || _now < _captureBlock)
+        {
+            _captureStart = 0;
+            return false;
+        }
+
+        NavNode const pos = ToNode(*me);
+        int32 node = -1;
+        for (uint8 i = 0; i < BG_AB_DYNAMIC_NODES_COUNT; ++i)
+            if (Dist(pos, NodePos(i)) < 6.0f && NodeClickable(bg->GetNodeState(i), mine))
+                node = i;
+        GameObject* banner = node >= 0 ? Banner(me, bg, uint8(node)) : nullptr;
+        if (!banner)
+        {
+            _captureStart = 0;
+            return false;
+        }
+
+        if (!_captureStart || _captureNode != node)
+        {
+            _captureStart = _now;
+            _captureNode = node;
+            _captureHealth = me->GetHealth();
+            if (me->IsMounted())
+                me->RemoveAurasByType(SPELL_AURA_MOUNTED);
+            Hold(me);
+            me->SetFacingToObject(banner);
+            return true;
+        }
+
+        if (me->GetHealth() < _captureHealth)
+        {
+            // interrompu : se défendre quelques secondes avant de réessayer
+            _captureStart = 0;
+            _captureBlock = _now + 4000;
+            return false;
+        }
+
+        if (_now - _captureStart < 1500)
+            return true;
+
+        _captureStart = 0;
+        _captureBlock = _now + 1000;
+        bg->EventPlayerClickedOnFlag(me, banner);
+        return false;
+    }
+
+    Objective ChooseObjectiveAB(Player* me, BattlegroundAB* bg, uint8 mine, uint8 theirs)
+    {
+        NavNode const pos = ToNode(*me);
+        float const spacing = 5.0f + float(_seed % 8);
+        uint8 const* order = NodeOrder(mine);
+        bool const blocked = _now < _captureBlock;          // vient d'être interrompu : combat d'abord
+
+        static char const* const names[BG_AB_DYNAMIC_NODES_COUNT] = { "les écuries", "la forge", "la ferme", "la scierie", "la mine d'or" };
+        auto label = [this](char const* verb, uint8 node)
+        {
+            _goalText = std::string(verb) + " " + names[node];      // gardé par bot : affiché par .azbot etat
+            return _goalText.c_str();
+        };
+
+        uint8 state[BG_AB_DYNAMIC_NODES_COUNT];
+        for (uint8 i = 0; i < BG_AB_DYNAMIC_NODES_COUNT; ++i)
+            state[i] = bg->GetNodeState(i);
+
+        // une base attaquée par l'ennemi tout près : la reprendre avant qu'elle tombe
+        if (!_info->Healer)
+            for (uint8 i = 0; i < BG_AB_DYNAMIC_NODES_COUNT; ++i)
+                if (NodeTaking(state[i], theirs) && Dist(pos, NodePos(i)) < 50.0f)
+                    return { label("reprend", i), NodePos(i), 2.0f, !blocked };
+
+        std::vector<uint8> targets, held, taking;
+        for (uint8 k = 0; k < BG_AB_DYNAMIC_NODES_COUNT; ++k)
+        {
+            uint8 const i = order[k];
+            if (NodeClickable(state[i], mine))
+                targets.push_back(i);
+            else if (NodeHeld(state[i], mine))
+                held.push_back(i);
+            else
+                taking.push_back(i);                        // attaquée par son camp, pas encore prise
+        }
+
+        if (_info->Healer)
+        {
+            if (Player* ally = FindEscort(me, bg, mine, nullptr))
+                return { "accompagne un allié", ToNode(*ally), 14.0f, false };
+            uint8 best = BG_AB_DYNAMIC_NODES_COUNT;
+            float bestDist = 1000.0f;
+            for (uint8 i : taking)
+                if (Dist(pos, NodePos(i)) < bestDist) { bestDist = Dist(pos, NodePos(i)); best = i; }
+            for (uint8 i : held)
+                if (Dist(pos, NodePos(i)) < bestDist) { bestDist = Dist(pos, NodePos(i)); best = i; }
+            if (best < BG_AB_DYNAMIC_NODES_COUNT)
+                return { label("soigne à", best), NodePos(best), spacing, false };
+            return { label("rejoint", order[0]), NodePos(order[0]), spacing, false };
+        }
+
+        // une base attaquée par son camp : la garder jusqu'à la prise (60 s), si on est à côté
+        for (uint8 i : taking)
+            if (Dist(pos, NodePos(i)) < 40.0f)
+                return { label("garde", i), NodePos(i), spacing, false };
+
+        if (GuardsBase(me, bg, mine))
+        {
+            std::vector<uint8> guard = held;
+            guard.insert(guard.end(), taking.begin(), taking.end());
+            if (!guard.empty())
+            {
+                uint8 const node = guard[ClassRank(me, bg, mine) % guard.size()];
+                return { label("défend", node), NodePos(node), spacing, false };
+            }
+        }
+
+        if (!targets.empty())
+        {
+            uint8 const groups = uint8(std::min<size_t>(2, targets.size()));
+            uint8 const node = targets[AttackerRank(me, bg, mine) % groups];
+            return { label("attaque", node), NodePos(node), 2.0f, !blocked };
+        }
+
+        std::vector<uint8> guard = taking;
+        guard.insert(guard.end(), held.begin(), held.end());
+        if (!guard.empty())
+        {
+            uint8 const node = guard[AttackerRank(me, bg, mine) % guard.size()];
+            return { label("défend", node), NodePos(node), spacing, false };
+        }
+        return { label("rejoint", order[0]), NodePos(order[0]), spacing, false };
     }
 
     Objective ChooseObjective(Player* me, BattlegroundWS* bg, uint8 mine, uint8 theirs, bool carrying)
@@ -1490,9 +1716,9 @@ private:
             || unit->HasAuraType(SPELL_AURA_MOD_ROOT) || unit->HasAuraType(SPELL_AURA_MOD_SILENCE) || unit->HasAuraType(SPELL_AURA_MOD_PACIFY_SILENCE);
     }
 
-    bool Heal(Player* me, BattlegroundWS* bg, uint8 mine, uint8 theirs, Player* enemy)
+    bool Heal(Player* me, Battleground* bg, uint8 mine, uint8 theirs, Player* enemy)
     {
-        ObjectGuid const carrierGuid = bg->GetFlagPickerGUID(theirs);
+        ObjectGuid const carrierGuid = FlagCarrier(bg, theirs);
         Player* hurt = nullptr;
         Player* carrier = nullptr;
         Player* controlled = nullptr;
@@ -1596,12 +1822,13 @@ private:
             && me->IsWithinLOSInMap(enemy);
     }
 
-    Player* ChooseEnemy(Player* me, BattlegroundWS* bg, uint8 mine, uint8 theirs)
+    Player* ChooseEnemy(Player* me, Battleground* bg, uint8 mine, uint8 theirs)
     {
         if (_now > _ignoreUntil)
             _ignored.Clear();
 
         float const engage = _info->Range > 0.0f ? _info->Range + 5.0f : 25.0f;
+        ObjectGuid const enemyCarrier = FlagCarrier(bg, mine);
         Player* best = nullptr;
         float bestScore = 1000.0f;
         for (auto const& itr : bg->GetPlayers())
@@ -1609,7 +1836,7 @@ private:
             if (itr.second.Team != TeamId[theirs] || itr.first == _ignored)
                 continue;
             Player* enemy = ObjectAccessor::FindPlayer(itr.first);
-            bool const carrier = bg->GetFlagPickerGUID(mine) == itr.first;
+            bool const carrier = enemyCarrier && enemyCarrier == itr.first;
             bool const current = enemy && me->GetVictim() == enemy;
             if (!CanFight(me, enemy, carrier || current ? std::max(engage, 40.0f) : engage))
                 continue;
@@ -1627,7 +1854,7 @@ private:
     }
 
     // Ennemis vivants à moins de "range" mètres
-    static uint32 CountEnemies(Player* me, BattlegroundWS* bg, uint8 theirs, float range)
+    static uint32 CountEnemies(Player* me, Battleground* bg, uint8 theirs, float range)
     {
         uint32 count = 0;
         for (auto const& itr : bg->GetPlayers())
@@ -1639,7 +1866,7 @@ private:
     }
 
     // Soigneur ennemi à portée, non contrôlé, différent de la cible principale
-    static Player* FindEnemyHealer(Player* me, BattlegroundWS* bg, uint8 theirs, float range, Unit* except)
+    static Player* FindEnemyHealer(Player* me, Battleground* bg, uint8 theirs, float range, Unit* except)
     {
         for (auto const& itr : bg->GetPlayers())
         {
@@ -1654,7 +1881,7 @@ private:
 
     // Interruption : un ennemi à portée qui incante (soigneurs d'abord), avec un temps de réaction humain :
     // une incantation n'est coupée qu'après 40 % de son temps, une canalisation à tout moment.
-    void Interrupt(Player* me, BattlegroundWS* bg, uint8 theirs)
+    void Interrupt(Player* me, Battleground* bg, uint8 theirs)
     {
         if (_now < _interruptNext)
             return;
@@ -1718,7 +1945,7 @@ private:
     }
 
     // Contrôle d'un soigneur ennemi (ou d'un ennemi au contact pour le chaman). Vrai = incantation en cours.
-    bool CrowdControl(Player* me, BattlegroundWS* bg, uint8 theirs, Player* enemy, bool carrying)
+    bool CrowdControl(Player* me, Battleground* bg, uint8 theirs, Player* enemy, bool carrying)
     {
         if (carrying || _now < _ccNext)
             return false;
@@ -2213,7 +2440,7 @@ private:
             if (Dist(pos, dest) < 30.0f && std::fabs(pos.z - dest.z) < 6.0f)
                 _route.assign(1, dest);
             else
-                _route = BuildRoute(pos, dest, _seed);
+                _route = me->GetMapId() == WARSONG_MAP ? BuildRoute(pos, dest, _seed) : BuildPath(me, dest);
             _routeIndex = 0;
             // une cible mobile change souvent la route : le contrôle de blocage continue quand même
             if (_move != MOVE_ROUTE)
@@ -2303,6 +2530,11 @@ private:
     uint32 _ccNext = 0;
     uint32 _dispelNext = 0;
     bool _canStop = true;
+    uint32 _captureStart = 0;      // prise de bannière (Arathi)
+    uint32 _captureBlock = 0;
+    uint32 _captureHealth = 0;
+    int32 _captureNode = -1;
+    std::string _goalText;
     ObjectGuid _chased;
     ObjectGuid _ignored;
     char const* _goal = "attend";
@@ -2331,9 +2563,10 @@ struct BotCharacter
 
 enum BotState { BOT_OFFLINE, BOT_CONNECTING, BOT_ENTERING, BOT_PLAYING, BOT_LEAVING };
 
-static bool IsWarsong(Battleground const* bg)
+// Champs de bataille joués par les bots : Goulet et Bassin Arathi, tranche du niveau 85
+static bool IsBotBattleground(Battleground const* bg)
 {
-    return bg && !bg->isArena() && !bg->isRated() && bg->GetMapId() == WARSONG_MAP
+    return bg && !bg->isArena() && !bg->isRated() && (bg->GetMapId() == WARSONG_MAP || bg->GetMapId() == ARATHI_MAP)
         && bg->GetMinLevel() <= BOT_LEVEL && bg->GetMaxLevel() >= BOT_LEVEL;
 }
 
@@ -2575,7 +2808,7 @@ private:
         }
 
         Battleground* bg = sBattlegroundMgr->GetBattleground(_instance, BATTLEGROUND_TYPE_NONE);
-        if (_mustQuit || !IsWarsong(bg) || !RealPlayers(bg)
+        if (_mustQuit || !IsBotBattleground(bg) || !RealPlayers(bg)
             || (bg->GetStatus() != STATUS_WAIT_JOIN && bg->GetStatus() != STATUS_IN_PROGRESS)
             || bg->GetInvitedCount(TeamId[_team]) >= bg->GetMaxPlayersPerTeam())
         {
@@ -2647,13 +2880,13 @@ private:
         }
 
         Battleground* bg = bot->GetBattleground();
-        if (_mustQuit || !bg || bg->GetInstanceID() != _instance || !IsWarsong(bg) || bg->GetStatus() == STATUS_WAIT_LEAVE || !RealPlayers(bg))
+        if (_mustQuit || !bg || bg->GetInstanceID() != _instance || !IsBotBattleground(bg) || bg->GetStatus() == STATUS_WAIT_LEAVE || !RealPlayers(bg))
         {
             SetState(BOT_LEAVING);
             return;
         }
 
-        _brain.Think(bot, static_cast<BattlegroundWS*>(bg));
+        _brain.Think(bot, bg);
     }
 
     void UpdateLeaving()
@@ -2701,7 +2934,7 @@ private:
     bool _counted = false;                                  // compté dans les invités du champ de bataille
     BotState _state = BOT_OFFLINE;
     BotCharacter _characters[2];
-    WarsongBrain _brain;
+    BotBrain _brain;
 };
 
 // ---------------------------------------------------------------------------------------------------------
@@ -2722,6 +2955,7 @@ public:
         _delay = uint32(std::max(0, sConfigMgr->GetIntDefault("Azimov.Bots.Delai", 5))) * IN_MILLISECONDS;
         _queueWait = uint32(std::max(0, sConfigMgr->GetIntDefault("Azimov.Bots.Attente", 120))) * IN_MILLISECONDS;
         _teamSize = uint32(std::clamp(sConfigMgr->GetIntDefault("Azimov.Bots.Equipe", 10), 1, 10));
+        _teamSizeArathi = uint32(std::clamp(sConfigMgr->GetIntDefault("Azimov.Bots.Equipe.Arathi", 15), 1, 15));
 
         Config.IlvlMin = uint32(std::clamp(sConfigMgr->GetIntDefault("Azimov.Bots.Ilvl.Min", 318), 1, 1000));
         Config.IlvlMax = uint32(std::clamp(sConfigMgr->GetIntDefault("Azimov.Bots.Ilvl.Max", 390), int32(Config.IlvlMin), 1000));
@@ -2770,8 +3004,9 @@ public:
 
     void Status(ChatHandler* handler)
     {
-        static char const* const states[] = { "déconnecté", "connexion", "entre dans le Goulet", "joue", "repart" };
-        handler->PSendSysMessage("Arrivée automatique : %s. Équipes de %u, Goulet lancé après %u s d'attente.", _auto ? "oui" : "non", _teamSize, _queueWait / IN_MILLISECONDS);
+        static char const* const states[] = { "déconnecté", "connexion", "entre dans le champ de bataille", "joue", "repart" };
+        handler->PSendSysMessage("Arrivée automatique : %s. Équipes de %u au Goulet, %u au Bassin Arathi, partie lancée après %u s d'attente.",
+            _auto ? "oui" : "non", _teamSize, _teamSizeArathi, _queueWait / IN_MILLISECONDS);
 
         uint32 ready = 0, offline = 0;
         for (auto const& bot : _bots)
@@ -2914,12 +3149,20 @@ private:
     {
         if (!_queueWait || !HasReadyBot())
             return;
-        PvPDifficultyEntry const* bracket = sDBCManager.GetBattlegroundBracketByLevel(WARSONG_MAP, BOT_LEVEL);
-        if (!bracket)
-            return;
-        BattlegroundQueueTypeId const queue = BattlegroundMgr::BGQueueTypeId(BATTLEGROUND_WS, 0);
-        if (sBattlegroundMgr->GetBattlegroundQueue(queue).StartIncomplete(BATTLEGROUND_WS, bracket, _queueWait))
-            TC_LOG_INFO("scripts", "Azimov Bots : Goulet lancé, les bots vont compléter les équipes.");
+        static struct { BattlegroundTypeId Type; uint32 Map; char const* Name; } const battlegrounds[] =
+        {
+            { BATTLEGROUND_WS, WARSONG_MAP, "Goulet" },
+            { BATTLEGROUND_AB, ARATHI_MAP, "Bassin Arathi" }
+        };
+        for (auto const& entry : battlegrounds)
+        {
+            PvPDifficultyEntry const* bracket = sDBCManager.GetBattlegroundBracketByLevel(entry.Map, BOT_LEVEL);
+            if (!bracket)
+                continue;
+            BattlegroundQueueTypeId const queue = BattlegroundMgr::BGQueueTypeId(entry.Type, 0);
+            if (sBattlegroundMgr->GetBattlegroundQueue(queue).StartIncomplete(entry.Type, bracket, _queueWait))
+                TC_LOG_INFO("scripts", "Azimov Bots : %s lancé, les bots vont compléter les équipes.", entry.Name);
+        }
     }
 
     void Balance(uint32 elapsed)
@@ -2934,7 +3177,7 @@ private:
             if (!player || !player->IsInWorld())
                 continue;
             Battleground* bg = player->GetBattleground();
-            if (IsWarsong(bg) && bg->IsPlayerInBattleground(player->GetGUID())
+            if (IsBotBattleground(bg) && bg->IsPlayerInBattleground(player->GetGUID())
                 && (bg->GetStatus() == STATUS_WAIT_JOIN || bg->GetStatus() == STATUS_IN_PROGRESS))
                 battlegrounds[bg->GetInstanceID()] = bg;
         }
@@ -2967,8 +3210,9 @@ private:
             for (uint8 team = TEAM_ALLIANCE; team <= TEAM_HORDE; ++team)
             {
                 uint32 const room = limit > real[team] ? limit - real[team] : 0;
+                uint32 const teamSize = bg->GetMapId() == ARATHI_MAP ? _teamSizeArathi : _teamSize;
                 target[team] = std::min(limit - std::min(limit, WaitingPlayers(bg, team, room)),
-                    std::max(_teamSize, std::max(real[TEAM_ALLIANCE], real[TEAM_HORDE])));
+                    std::max(teamSize, std::max(real[TEAM_ALLIANCE], real[TEAM_HORDE])));
             }
 
             // une seule connexion par seconde, tous champs de bataille confondus
@@ -3045,7 +3289,6 @@ private:
     // un vrai joueur a pris la place : le dernier de la liste s'en va, sauf s'il porte le drapeau
     void Release(Battleground* bg, uint8 team)
     {
-        BattlegroundWS* warsong = static_cast<BattlegroundWS*>(bg);
         Bot* best = nullptr;
         uint32 bestScore = 0;
         for (auto const& bot : _bots)
@@ -3053,7 +3296,7 @@ private:
             if (!bot->IsAssignedTo(bg->GetInstanceID(), team))
                 continue;
             ObjectGuid const guid = bot->Character(team).Guid;
-            if (warsong->GetFlagPickerGUID(TEAM_ALLIANCE) == guid || warsong->GetFlagPickerGUID(TEAM_HORDE) == guid)
+            if (guid && (FlagCarrier(bg, TEAM_ALLIANCE) == guid || FlagCarrier(bg, TEAM_HORDE) == guid))
                 continue;
             uint32 const score = CountClass(bg->GetInstanceID(), team, bot->Info().Class) * 100 + uint32(&bot->Info() - Classes) + 1
                 - (bot->Info().Healer ? 1 : 0);
@@ -3071,6 +3314,7 @@ private:
     uint32 _delay = 5 * IN_MILLISECONDS;
     uint32 _queueWait = 2 * MINUTE * IN_MILLISECONDS;
     uint32 _teamSize = 10;
+    uint32 _teamSizeArathi = 15;
     uint32 _timer = 0;
     uint32 _managerTimer = 0;
     uint32 _powerTimer = 0;

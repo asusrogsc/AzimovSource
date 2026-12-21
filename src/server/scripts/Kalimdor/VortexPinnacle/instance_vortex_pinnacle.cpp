@@ -22,8 +22,11 @@
 #include "InstanceScript.h"
 #include "Map.h"
 #include "MotionMaster.h"
+#include "Player.h"
 #include "TemporarySummon.h"
 #include "vortex_pinnacle.h"
+#include <map>
+#include <set>
 
 namespace VortexPinnacle
 {
@@ -94,7 +97,8 @@ ObjectData const creatureData[] =
 enum Events
 {
     EVENT_SUMMON_ZEPHYRS = 1,
-    EVENT_ENSURE_SLIPSTREAMS        // Azimov : recrée les Slipstreams / zones d'arrivée absents de la base
+    EVENT_ENSURE_SLIPSTREAMS,       // Azimov : recrée les Slipstreams / zones d'arrivée absents de la base
+    EVENT_WATCH_SLIPSTREAM_RIDERS   // Azimov : débloque les joueurs restés sur un Slipstream
 };
 
 Position const SlipstreamLandingZones[] = { SlipstreamLandingErtan, SlipstreamLandingAltairus };
@@ -125,6 +129,7 @@ class instance_vortex_pinnacle : public InstanceMapScript
 
                 _events.ScheduleEvent(EVENT_SUMMON_ZEPHYRS, 1s);
                 _events.ScheduleEvent(EVENT_ENSURE_SLIPSTREAMS, 5s);
+                _events.ScheduleEvent(EVENT_WATCH_SLIPSTREAM_RIDERS, 1s);
                 _collectedGoldenOrbs = 0;
             }
 
@@ -233,6 +238,10 @@ class instance_vortex_pinnacle : public InstanceMapScript
                             EnsureSlipstreams();
                             _events.Repeat(5s);
                             break;
+                        case EVENT_WATCH_SLIPSTREAM_RIDERS:
+                            WatchSlipstreamRiders(1000);
+                            _events.Repeat(1s);
+                            break;
                         case EVENT_SUMMON_ZEPHYRS:
                             if (instance->IsGridLoaded(SouthZephyrSummonLocation))
                                 if (TempSummon* zephyr = instance->SummonCreature(NPC_ZEPHYR, SouthZephyrSummonLocation, SummonCreatureExtraArgs().SetSummonDuration(18 * IN_MILLISECONDS)))
@@ -259,6 +268,90 @@ class instance_vortex_pinnacle : public InstanceMapScript
             }
 
         private:
+            // Azimov (21/12/2026) : le secours placé dans npc_slipstream ne marchait pas : quand un joueur monte dessus,
+            // l'aura de contrôle de véhicule le « charme » et son IA (donc son UpdateAI) ne tourne plus.
+            // Ici, au niveau de l'instance : un joueur sur le même Slipstream (ou zone d'arrivée) depuis 10 s,
+            // ou qui flotte avec une aura de Slipstream sans véhicule, est descendu et posé au point d'arrivée.
+            struct SlipstreamRider
+            {
+                ObjectGuid Vehicle;
+                uint32 Timer = 0;
+                Position const* Landing = nullptr;
+            };
+
+            Position const* RouteLandingOf(ObjectGuid vehicle) const
+            {
+                if (vehicle.IsEmpty())
+                    return nullptr;
+                for (uint32 slot = DATA_SLIPSTREAM_ERTAN_1; slot <= DATA_SLIPSTREAM_ENTRANCE_2; ++slot)
+                    if (GetGuidData(slot) == vehicle)
+                        return GetSlipstreamLanding(slot);
+                return nullptr;
+            }
+
+            static Position const* NearestLanding(Player const* player)
+            {
+                Position const* best = &SlipstreamLandingErtan;
+                for (Position const* pos : { &SlipstreamLandingAltairus, &SlipstreamLandingAsaad })
+                    if (player->GetExactDist2d(pos) < player->GetExactDist2d(best))
+                        best = pos;
+                return best;
+            }
+
+            void WatchSlipstreamRiders(uint32 elapsed)
+            {
+                static uint32 const RideAuras[] = { 84965, 84980, 84988, 85394, 85397, 85016, 95911, 89498, 89500 };
+
+                std::set<ObjectGuid> seen;
+                for (MapReference const& ref : instance->GetPlayers())
+                {
+                    Player* player = ref.GetSource();
+                    if (!player || !player->IsInWorld())
+                        continue;
+
+                    Unit* base = player->GetVehicleBase();
+                    bool const onSlipstream = base && base->GetTypeId() == TYPEID_UNIT
+                        && (base->GetEntry() == NPC_SLIPSTREAM || base->GetEntry() == NPC_SLIPSTREAM_LANDING_ZONE);
+                    bool hasAura = false;
+                    for (uint32 aura : RideAuras)
+                        if (player->HasAura(aura))
+                        {
+                            hasAura = true;
+                            break;
+                        }
+                    if (!onSlipstream && (base || !hasAura))
+                        continue;
+
+                    seen.insert(player->GetGUID());
+                    SlipstreamRider& rider = _slipstreamRiders[player->GetGUID()];
+                    ObjectGuid const current = onSlipstream ? base->GetGUID() : ObjectGuid::Empty;
+                    if (current != rider.Vehicle || !rider.Timer)
+                    {
+                        rider.Vehicle = current;
+                        rider.Timer = elapsed;
+                        if (Position const* landing = RouteLandingOf(current))
+                            rider.Landing = landing;      // on garde le trajet reconnu en passant à l'étape suivante
+                        continue;
+                    }
+                    rider.Timer += elapsed;
+                    if (rider.Timer < 10 * IN_MILLISECONDS)
+                        continue;
+
+                    Position const* landing = rider.Landing ? rider.Landing : NearestLanding(player);
+                    for (uint32 aura : RideAuras)
+                        player->RemoveAurasDueToSpell(aura);
+                    if (onSlipstream)
+                        player->ExitVehicle();
+                    if (onSlipstream || player->GetExactDist(landing) > 15.0f)
+                        player->NearTeleportTo(landing->GetPositionX(), landing->GetPositionY(), landing->GetPositionZ() + 0.5f, landing->GetOrientation());
+                    _slipstreamRiders.erase(player->GetGUID());
+                    seen.erase(player->GetGUID());
+                }
+
+                for (auto itr = _slipstreamRiders.begin(); itr != _slipstreamRiders.end();)
+                    itr = seen.count(itr->first) ? std::next(itr) : _slipstreamRiders.erase(itr);
+            }
+
             // Azimov : si la base n'a pas un Slipstream (spawnMask, import, GUID…), on l'invoque à sa place
             void EnsureSlipstreams()
             {
@@ -310,6 +403,7 @@ class instance_vortex_pinnacle : public InstanceMapScript
             GuidVector _airCurrentGUIDs;
             GuidVector _landingZoneGUIDs;
             uint8 _collectedGoldenOrbs;
+            std::map<ObjectGuid, SlipstreamRider> _slipstreamRiders;
         };
 
         InstanceScript* GetInstanceScript(InstanceMap* map) const override

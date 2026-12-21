@@ -326,6 +326,9 @@ class BattlegroundAB : public Battleground
         /* Nodes occupying */
         void EventPlayerClickedOnFlag(Player* source, GameObject* target_obj) override;
 
+        // Azimov : état d'une base pour les bots (0 neutre, 1/2 attaquée par l'Alliance/la Horde, 3/4 tenue)
+        uint8 GetNodeState(uint8 node) const { return node < BG_AB_DYNAMIC_NODES_COUNT ? m_Nodes[node] : 0; }
+
         uint32 GetPrematureWinner() override;
     private:
         void PostUpdateImpl(uint32 diff) override;

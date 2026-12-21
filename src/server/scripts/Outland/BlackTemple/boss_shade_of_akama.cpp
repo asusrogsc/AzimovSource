@@ -201,6 +201,10 @@ static float const MIDDLE_OF_ROOM    = 400.0f;
 // Azimov : each channeler / sorcerer adds a slow stack on the shade; with many stacks it took 25 min
 // to reach Akama. Keep at most this many stacks so the shade keeps walking at a decent pace.
 static uint8 const AZIMOV_SHADE_MAX_SLOW_STACKS = 1;
+// Azimov : phase 2 starts as soon as the shade is this close to Akama, whoever it is attacking,
+// and in any case this long after Akama starts channeling (the shade could stay stuck in front of Akama).
+static float const AZIMOV_SHADE_REACH_AKAMA = 10.0f;
+static uint32 const AZIMOV_SHADE_MAX_PHASE_ONE_MS = 5 * MINUTE * IN_MILLISECONDS;
 static float const FACE_THE_DOOR     = 0.08726646f;
 static float const FACE_THE_PLATFORM = 3.118662f;
 
@@ -216,6 +220,8 @@ struct boss_shade_of_akama : public BossAI
     {
         _spawners.clear();
         _isInPhaseOne = true;
+        _channelStarted = false;
+        _phaseOneTimer = 0;
     }
 
     void Reset() override
@@ -249,6 +255,8 @@ struct boss_shade_of_akama : public BossAI
             events.ScheduleEvent(EVENT_START_CHANNELERS_AND_SPAWNERS, 1s);
             me->SetUInt32Value(UNIT_NPC_EMOTESTATE, EMOTE_STATE_NONE);
             events.ScheduleEvent(EVENT_EVADE_CHECK, 10s);
+            _channelStarted = true;
+            _phaseOneTimer = 0;
             if (Creature* akama = instance->GetCreature(DATA_AKAMA_SHADE))
                 AttackStart(akama);
         }
@@ -267,6 +275,8 @@ struct boss_shade_of_akama : public BossAI
     // and the shade stayed unattackable). Also switch phase as soon as Akama is in melee range.
     void StartPhaseTwo()
     {
+        if (!_isInPhaseOne)
+            return;
         {
             _isInPhaseOne = false;
             me->RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_NOT_SELECTABLE);
@@ -311,18 +321,30 @@ struct boss_shade_of_akama : public BossAI
     {
         events.Update(diff);
 
-        if (!UpdateVictim())
-            return;
-
-        if (_isInPhaseOne)
+        // Azimov : phase 1 is driven here, before UpdateVictim. Before, the switch needed the shade's victim
+        // to be Akama AND a valid victim at all: if anything else got on its threat list (players' companions,
+        // the sorcerers...) or the list emptied, the shade stayed in front of Akama forever, adds kept coming.
+        if (_isInPhaseOne && _channelStarted)
+        {
             if (Aura* slow = me->GetAura(SPELL_SHADE_SOUL_CHANNEL_2))
                 if (slow->GetStackAmount() > AZIMOV_SHADE_MAX_SLOW_STACKS)
                     slow->SetStackAmount(AZIMOV_SHADE_MAX_SLOW_STACKS);
 
-        if (_isInPhaseOne && me->IsWithinMeleeRange(me->GetVictim()))
-            if (Creature* akama = instance->GetCreature(DATA_AKAMA_SHADE))
-                if (me->GetVictim() == akama)
+            _phaseOneTimer += diff;
+            Creature* akama = instance->GetCreature(DATA_AKAMA_SHADE);
+            if (akama && akama->IsAlive())
+            {
+                if (_phaseOneTimer >= AZIMOV_SHADE_MAX_PHASE_ONE_MS || me->IsWithinMeleeRange(akama)
+                    || me->GetExactDist2d(akama) <= AZIMOV_SHADE_REACH_AKAMA)
                     StartPhaseTwo();
+                else if (me->GetVictim() != akama)
+                    AttackStart(akama);     // keep walking to Akama, nothing else
+            }
+        }
+
+        // In phase 1 the shade does not pick victims by threat (it only walks to Akama).
+        if (!_isInPhaseOne && !UpdateVictim())
+            return;
 
         while (uint32 eventId = events.ExecuteEvent())
         {
@@ -368,6 +390,8 @@ struct boss_shade_of_akama : public BossAI
 private:
     GuidVector _spawners;
     bool _isInPhaseOne;
+    bool _channelStarted;
+    uint32 _phaseOneTimer;
 };
 
 struct npc_akama_shade : public ScriptedAI
