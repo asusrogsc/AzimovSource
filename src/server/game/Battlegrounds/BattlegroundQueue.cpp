@@ -762,7 +762,7 @@ bool BattlegroundQueue::CheckSkirmishForSameFaction(BattlegroundBracketId bracke
 }
 
 // Azimov
-bool BattlegroundQueue::StartIncomplete(BattlegroundTypeId bgTypeId, PvPDifficultyEntry const* bracketEntry, uint32 waitTime)
+bool BattlegroundQueue::StartIncomplete(BattlegroundTypeId bgTypeId, PvPDifficultyEntry const* bracketEntry, uint32 waitTime, BattlegroundTypeId forcedType)
 {
     Battleground* bg_template = sBattlegroundMgr->GetBattlegroundTemplate(bgTypeId);
     if (!bg_template || !bracketEntry)
@@ -783,11 +783,11 @@ bool BattlegroundQueue::StartIncomplete(BattlegroundTypeId bgTypeId, PvPDifficul
     if (!ready)
         return false;
 
-    Battleground* bg = sBattlegroundMgr->CreateNewBattleground(bgTypeId, bracketEntry, 0, false);
+    Battleground* bg = sBattlegroundMgr->CreateNewBattleground(bgTypeId, bracketEntry, 0, false, forcedType);
     if (!bg)
         return false;
 
-    uint32 const maxPlayers = bg_template->GetMaxPlayersPerTeam();
+    uint32 const maxPlayers = bg->GetMaxPlayersPerTeam();     // BG aléatoire : taille du champ de bataille tiré
     for (uint32 i = 0; i < BG_QUEUE_GROUP_TYPES_COUNT; ++i)
         for (GroupQueueInfo* ginfo : m_QueuedGroups[bracketId][i])
             if (!ginfo->IsInvitedToBGInstanceGUID && bg->GetInvitedCount(ginfo->Team) + ginfo->Players.size() <= maxPlayers)

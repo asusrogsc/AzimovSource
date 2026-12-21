@@ -292,6 +292,9 @@ class BattlegroundBFG : public Battleground
 
         uint32 GetPrematureWinner() override;
 
+        // Azimov : état d'une base, lu par les bots
+        uint8 GetNodeState(uint8 node) const { return node < BG_BFG_DYNAMIC_NODES_COUNT ? m_Nodes[node] : 0; }
+
     private:
         void PostUpdateImpl(uint32 diff) override;
         /* Gameobject spawning/despawning */

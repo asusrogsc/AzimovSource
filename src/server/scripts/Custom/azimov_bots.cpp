@@ -1,5 +1,6 @@
 /*
- * Azimov - Bots joueurs : équipes complètes au Goulet des Chanteguerres et au Bassin Arathi.
+ * Azimov - Bots joueurs : équipes complètes au Goulet des Chanteguerres, aux Pics-Jumeaux, au Bassin Arathi et à la
+ * Bataille de Gilnéas, joués directement ou tirés par le BG aléatoire.
  *
  * - Un bot est un vrai personnage (Player) dont la session n'a pas de client (WorldSession::SetBot).
  * - 30 comptes : AZBOT1 à AZBOT20 = guerrier Armes, prêtre Sacré, mage Givre, paladin Vindicte, chasseur
@@ -9,9 +10,12 @@
  * - Équipement JcJ choisi parmi les objets du serveur (niveau réglable), enchanté, serti, avec glyphes.
  * - Renfort adaptatif : à chaque partie, les bots gagnent (ou perdent) des dégâts / soins et de la résistance
  *   selon l'écart entre le niveau d'objets moyen des vrais joueurs du champ de bataille et le leur.
- * - Hors champ de bataille, tous sont déconnectés. Un joueur qui attend le Goulet ou le Bassin Arathi depuis
- *   2 minutes fait lancer la partie, même seul : les bots complètent les deux équipes et cèdent leur place aux
- *   vrais joueurs.
+ * - Hors champ de bataille, tous sont déconnectés. Un joueur qui attend l'un de ces champs de bataille (ou le BG
+ *   aléatoire) depuis 2 minutes fait lancer la partie, même seul : les bots complètent les deux équipes et cèdent
+ *   leur place aux vrais joueurs. Le BG aléatoire est tiré parmi ces quatre, de préférence un que les bots libres
+ *   peuvent remplir.
+ * - Pics-Jumeaux : mêmes rôles qu'au Goulet ; Gilnéas : mêmes règles qu'au Bassin Arathi (Alliance phare, station
+ *   hydraulique, mine ; Horde dans l'autre sens). Hors Goulet, les déplacements suivent les mmaps.
  * - Bassin Arathi : les attaquants prennent les bases dans l'ordre de leur camp (deux groupes), restent sur une
  *   base qu'ils viennent d'attaquer jusqu'à sa prise, reprennent les bases attaquées par l'ennemi ; mages,
  *   démonistes et premier chasseur gardent les bases tenues ; les soigneurs accompagnent les attaquants.
@@ -22,6 +26,9 @@
  *   Azimov.Bots.Actif   = 1     arrivée automatique (0 = jamais)
  *   Azimov.Bots.Equipe  = 10    taille des équipes à compléter au Goulet (1 à 10)
  *   Azimov.Bots.Equipe.Arathi = 15  taille des équipes à compléter au Bassin Arathi (1 à 15)
+ *   Azimov.Bots.Equipe.PicsJumeaux = 10  taille des équipes aux Pics-Jumeaux (1 à 10)
+ *   Azimov.Bots.Equipe.Gilneas = 10      taille des équipes à la Bataille de Gilnéas (1 à 10)
+ *   Azimov.Bots.Aleatoire = 1   le BG aléatoire est aussi lancé et complété par les bots (0 = non)
  *   Azimov.Bots.Attente = 120   secondes d'attente dans la file avant de lancer une partie incomplète (0 = jamais)
  *   Azimov.Bots.Delai   = 5     secondes entre l'entrée du premier joueur et l'arrivée des bots
  *   Azimov.Bots.Honneur = 25    pourcentage d'honneur gagné contre des bots
@@ -46,6 +53,8 @@
 #include "Battleground.h"
 #include "BattlegroundMgr.h"
 #include "BattlegroundAB.h"
+#include "BattlegroundBFG.h"
+#include "BattlegroundTP.h"
 #include "BattlegroundWS.h"
 #include "CharacterCache.h"
 #include "Chat.h"
@@ -90,6 +99,8 @@ uint32 const BOT_COUNT        = 30;
 uint32 const OLD_BOT_COUNT    = 20;     // AZBOT1-20 : les 5 premières classes ; AZBOT21-30 : les 5 suivantes
 uint32 const WARSONG_MAP      = 489;
 uint32 const ARATHI_MAP       = 529;
+uint32 const TWIN_PEAKS_MAP   = 726;
+uint32 const GILNEAS_MAP      = 761;
 uint32 const THINK_INTERVAL   = 200;    // ms
 uint8 const  BOT_LEVEL        = 85;
 uint32 const GEAR_ENTRY_MAX   = 80000;  // au-delà : objets custom
@@ -888,11 +899,11 @@ namespace Setup
     }
 }
 
-// Porteur du drapeau d'un camp (Goulet seulement)
+// Porteur du drapeau d'un camp (Goulet et Pics-Jumeaux)
 static ObjectGuid FlagCarrier(Battleground* bg, uint8 team)
 {
-    if (bg->GetMapId() == WARSONG_MAP)
-        return static_cast<BattlegroundWS*>(bg)->GetFlagPickerGUID(team);
+    if (bg->GetMapId() == WARSONG_MAP || bg->GetMapId() == TWIN_PEAKS_MAP)
+        return bg->GetFlagPickerGUID(team);
     return ObjectGuid::Empty;
 }
 
@@ -921,8 +932,128 @@ static std::vector<NavNode> BuildPath(Player* me, NavNode const& to)
     return route;
 }
 
+
 // ---------------------------------------------------------------------------------------------------------
-// Intelligence d'un bot (Goulet, Bassin Arathi)
+// Champs de bataille à drapeaux (Goulet, Pics-Jumeaux) : mêmes règles, états et objets différents
+// ---------------------------------------------------------------------------------------------------------
+NavNode const TwinPeaksStand[2] =
+{
+    { 2118.21f, 191.62f, 44.05f },      // Alliance
+    { 1578.34f, 344.05f,  2.42f }       // Horde
+};
+uint32 const TwinPeaksTrigger[2] = { 5904, 5905 };     // zone du drapeau de l'Alliance, de la Horde
+
+struct FlagGame
+{
+    enum : uint8 { ON_BASE, ON_PLAYER, ON_GROUND, WAITING };
+
+    explicit FlagGame(Battleground* bg)
+    {
+        if (bg->GetMapId() == WARSONG_MAP)
+            Ws = static_cast<BattlegroundWS*>(bg);
+        else if (bg->GetMapId() == TWIN_PEAKS_MAP)
+            Tp = static_cast<BattlegroundTP*>(bg);
+    }
+
+    explicit operator bool() const { return Ws || Tp; }
+    Battleground* Bg() const { return Ws ? static_cast<Battleground*>(Ws) : static_cast<Battleground*>(Tp); }
+
+    // team : TEAM_ALLIANCE / TEAM_HORDE ; le drapeau d'un camp est celui posé dans sa base
+    ObjectGuid Picker(uint8 team) const { return Bg()->GetFlagPickerGUID(team); }
+
+    uint8 State(uint8 team) const
+    {
+        if (Ws)
+            switch (Ws->GetFlagState(TeamId[team]))
+            {
+                case BG_WS_FLAG_STATE_ON_BASE:   return ON_BASE;
+                case BG_WS_FLAG_STATE_ON_PLAYER: return ON_PLAYER;
+                case BG_WS_FLAG_STATE_ON_GROUND: return ON_GROUND;
+                default:                         return WAITING;
+            }
+        switch (Tp->GetFlagState(TeamId[team]))
+        {
+            case BG_TP_FLAG_STATE_ON_BASE:   return ON_BASE;
+            case BG_TP_FLAG_STATE_ON_PLAYER: return ON_PLAYER;
+            case BG_TP_FLAG_STATE_ON_GROUND: return ON_GROUND;
+            default:                         return WAITING;
+        }
+    }
+
+    ObjectGuid Dropped(uint8 team) const { return Ws ? Ws->GetDroppedFlagGUID(TeamId[team]) : Tp->GetDroppedFlagGUID(TeamId[team]); }
+
+    ObjectGuid BaseFlag(uint8 team) const
+    {
+        if (Ws)
+            return Ws->BgObjects[team == TEAM_ALLIANCE ? BG_WS_OBJECT_A_FLAG : BG_WS_OBJECT_H_FLAG];
+        return Tp->BgObjects[team == TEAM_ALLIANCE ? BG_TP_OBJECT_A_FLAG : BG_TP_OBJECT_H_FLAG];
+    }
+
+    NavNode Stand(uint8 team) const { return Ws ? FlagStand[team] : TwinPeaksStand[team]; }
+
+    // le client d'un joueur signale lui-même l'entrée dans la zone du drapeau : le bot le fait ici
+    void Capture(Player* me, uint8 team) const { Bg()->HandleAreaTrigger(me, Ws ? FlagTrigger[team] : TwinPeaksTrigger[team]); }
+
+    BattlegroundWS* Ws = nullptr;
+    BattlegroundTP* Tp = nullptr;
+};
+
+// ---------------------------------------------------------------------------------------------------------
+// Champs de bataille à bases (Bassin Arathi, Bataille de Gilnéas) : mêmes états de base, mêmes bannières
+// (BgObjects[base * 8 + 0..4])
+// ---------------------------------------------------------------------------------------------------------
+static_assert(uint8(BG_BFG_NODE_TYPE_NEUTRAL) == uint8(BG_AB_NODE_TYPE_NEUTRAL)
+    && uint8(BG_BFG_NODE_STATUS_ALLY_CONTESTED) == uint8(BG_AB_NODE_STATUS_ALLY_CONTESTED)
+    && uint8(BG_BFG_NODE_STATUS_HORDE_CONTESTED) == uint8(BG_AB_NODE_STATUS_HORDE_CONTESTED)
+    && uint8(BG_BFG_NODE_STATUS_ALLY_OCCUPIED) == uint8(BG_AB_NODE_STATUS_ALLY_OCCUPIED)
+    && uint8(BG_BFG_NODE_STATUS_HORDE_OCCUPIED) == uint8(BG_AB_NODE_STATUS_HORDE_OCCUPIED)
+    && uint8(BG_BFG_OBJECT_BANNER_NEUTRAL) == uint8(BG_AB_OBJECT_BANNER_NEUTRAL)
+    && uint8(BG_BFG_OBJECT_BANNER_HORDE) == uint8(BG_AB_OBJECT_BANNER_HORDE),
+    "Gilnéas et Arathi doivent garder les mêmes états de base et le même rangement des bannières");
+
+uint8 const MAX_NODES = BG_AB_DYNAMIC_NODES_COUNT;
+
+struct NodeGame
+{
+    explicit NodeGame(Battleground* bg)
+    {
+        if (bg->GetMapId() == ARATHI_MAP)
+            Ab = static_cast<BattlegroundAB*>(bg);
+        else if (bg->GetMapId() == GILNEAS_MAP)
+            Bfg = static_cast<BattlegroundBFG*>(bg);
+    }
+
+    explicit operator bool() const { return Ab || Bfg; }
+    Battleground* Bg() const { return Ab ? static_cast<Battleground*>(Ab) : static_cast<Battleground*>(Bfg); }
+    uint8 Count() const { return Ab ? uint8(BG_AB_DYNAMIC_NODES_COUNT) : uint8(BG_BFG_DYNAMIC_NODES_COUNT); }
+    uint8 State(uint8 node) const { return Ab ? Ab->GetNodeState(node) : Bfg->GetNodeState(node); }
+    NavNode Pos(uint8 node) const { return ToNode(Ab ? BG_AB_NodePositions[node] : BG_BFG_NodePositions[node]); }
+
+    char const* Name(uint8 node) const
+    {
+        static char const* const arathi[BG_AB_DYNAMIC_NODES_COUNT] = { "les écuries", "la forge", "la ferme", "la scierie", "la mine d'or" };
+        static char const* const gilneas[BG_BFG_DYNAMIC_NODES_COUNT] = { "le phare", "la station hydraulique", "la mine" };
+        return Ab ? arathi[node] : gilneas[node];
+    }
+
+    // Ordre de prise : d'abord les bases proches de son camp
+    uint8 const* Order(uint8 team) const
+    {
+        static uint8 const abAlliance[BG_AB_DYNAMIC_NODES_COUNT] = { BG_AB_NODE_STABLES, BG_AB_NODE_BLACKSMITH, BG_AB_NODE_LUMBER_MILL, BG_AB_NODE_GOLD_MINE, BG_AB_NODE_FARM };
+        static uint8 const abHorde[BG_AB_DYNAMIC_NODES_COUNT] = { BG_AB_NODE_FARM, BG_AB_NODE_BLACKSMITH, BG_AB_NODE_GOLD_MINE, BG_AB_NODE_LUMBER_MILL, BG_AB_NODE_STABLES };
+        static uint8 const bfgAlliance[BG_BFG_DYNAMIC_NODES_COUNT] = { BG_BFG_NODE_LIGHTHOUSE, BG_BFG_NODE_WATERWORKS, BG_BFG_NODE_MINE };
+        static uint8 const bfgHorde[BG_BFG_DYNAMIC_NODES_COUNT] = { BG_BFG_NODE_MINE, BG_BFG_NODE_WATERWORKS, BG_BFG_NODE_LIGHTHOUSE };
+        if (Ab)
+            return team == TEAM_ALLIANCE ? abAlliance : abHorde;
+        return team == TEAM_ALLIANCE ? bfgAlliance : bfgHorde;
+    }
+
+    BattlegroundAB* Ab = nullptr;
+    BattlegroundBFG* Bfg = nullptr;
+};
+
+// ---------------------------------------------------------------------------------------------------------
+// Intelligence d'un bot (Goulet, Pics-Jumeaux, Bassin Arathi, Bataille de Gilnéas)
 // ---------------------------------------------------------------------------------------------------------
 class BotBrain
 {
@@ -954,8 +1085,10 @@ public:
     void Think(Player* me, Battleground* bg)
     {
         _now = GameTime::GetGameTimeMS();
-        BattlegroundWS* const ws = bg->GetMapId() == WARSONG_MAP ? static_cast<BattlegroundWS*>(bg) : nullptr;
-        BattlegroundAB* const ab = bg->GetMapId() == ARATHI_MAP ? static_cast<BattlegroundAB*>(bg) : nullptr;
+        FlagGame const flags(bg);
+        NodeGame const nodes(bg);
+        if (!flags && !nodes)
+            return;
 
         if (me->IsBeingTeleported() || !me->IsInWorld())
         {
@@ -985,7 +1118,7 @@ public:
             if (me->HasUnitState(UNIT_STATE_FLEEING) && ((me->getClass() == CLASS_WARRIOR && TryCast(me, me, 18499, true))   // Rage berserker
                 || (me->getClass() == CLASS_DEATH_KNIGHT && TryCast(me, me, 49039, true))))                                 // Changeliche
                 return;
-            UseTrinket(me, started && ws && ws->GetFlagPickerGUID(theirs) == me->GetGUID());
+            UseTrinket(me, started && flags && flags.Picker(theirs) == me->GetGUID());
             return;
         }
         _controlledSince = 0;
@@ -1006,13 +1139,13 @@ public:
         if (_now < _startDelay)
             return;
 
-        if (ws)
-            UseFlags(me, ws, mine, theirs);
-        else if (ab && UseBanners(me, ab, mine, theirs))
+        if (flags)
+            UseFlags(me, flags, mine, theirs);
+        else if (UseBanners(me, nodes, mine, theirs))
             return;                     // prise d'une bannière en cours : immobile
-        bool const carrying = ws && ws->GetFlagPickerGUID(theirs) == me->GetGUID();
+        bool const carrying = flags && flags.Picker(theirs) == me->GetGUID();
 
-        Objective const objective = ws ? ChooseObjective(me, ws, mine, theirs, carrying) : ChooseObjectiveAB(me, ab, mine, theirs);
+        Objective const objective = flags ? ChooseObjective(me, flags, mine, theirs, carrying) : ChooseObjectiveAB(me, nodes, mine, theirs);
         _goal = objective.Name;
 
         Player* enemy = ChooseEnemy(me, bg, mine, theirs);
@@ -1343,11 +1476,11 @@ private:
     }
 
     // --- drapeaux -----------------------------------------------------------------------------------------
-    static GameObject* DroppedFlag(Player* me, BattlegroundWS* bg, uint8 team)
+    static GameObject* DroppedFlag(Player* me, FlagGame const& bg, uint8 team)
     {
-        if (bg->GetFlagState(TeamId[team]) != BG_WS_FLAG_STATE_ON_GROUND)
+        if (bg.State(team) != FlagGame::ON_GROUND)
             return nullptr;
-        return me->GetMap()->GetGameObject(bg->GetDroppedFlagGUID(TeamId[team]));
+        return me->GetMap()->GetGameObject(bg.Dropped(team));
     }
 
     static void Click(Player* me, ObjectGuid guid)
@@ -1359,24 +1492,23 @@ private:
         }
     }
 
-    void UseFlags(Player* me, BattlegroundWS* bg, uint8 mine, uint8 theirs)
+    void UseFlags(Player* me, FlagGame const& bg, uint8 mine, uint8 theirs)
     {
         NavNode const pos = ToNode(*me);
 
-        if (bg->GetFlagPickerGUID(theirs) == me->GetGUID())
+        if (bg.Picker(theirs) == me->GetGUID())
         {
-            // le client d'un joueur signale lui-même l'entrée dans la zone du drapeau
-            if (Dist(pos, FlagStand[mine]) < 6.0f)
-                bg->HandleAreaTrigger(me, FlagTrigger[mine]);
+            if (Dist(pos, bg.Stand(mine)) < 6.0f)
+                bg.Capture(me, mine);
         }
         else if (_info->Healer)
         {
             // le soigneur laisse le drapeau adverse aux autres
         }
-        else if (bg->GetFlagState(TeamId[theirs]) == BG_WS_FLAG_STATE_ON_BASE)
+        else if (bg.State(theirs) == FlagGame::ON_BASE)
         {
-            if (Dist(pos, FlagStand[theirs]) < 5.0f)
-                Click(me, bg->BgObjects[theirs == TEAM_ALLIANCE ? BG_WS_OBJECT_A_FLAG : BG_WS_OBJECT_H_FLAG]);
+            if (Dist(pos, bg.Stand(theirs)) < 5.0f)
+                Click(me, bg.BaseFlag(theirs));
         }
         else if (GameObject* theirFlag = DroppedFlag(me, bg, theirs))
         {
@@ -1455,28 +1587,18 @@ private:
         return best;
     }
 
-    // --- Bassin Arathi -------------------------------------------------------------------------------------
-    // État d'une base (BattlegroundAB::m_Nodes) : 0 neutre, 1 / 2 attaquée par l'Alliance / la Horde,
+    // --- Bassin Arathi, Bataille de Gilnéas -----------------------------------------------------------------
+    // État d'une base (m_Nodes) : 0 neutre, 1 / 2 attaquée par l'Alliance / la Horde,
     // 3 / 4 tenue par l'Alliance / la Horde.
     static bool NodeHeld(uint8 state, uint8 team) { return state == (team == TEAM_ALLIANCE ? BG_AB_NODE_STATUS_ALLY_OCCUPIED : BG_AB_NODE_STATUS_HORDE_OCCUPIED); }
     static bool NodeTaking(uint8 state, uint8 team) { return state == (team == TEAM_ALLIANCE ? BG_AB_NODE_STATUS_ALLY_CONTESTED : BG_AB_NODE_STATUS_HORDE_CONTESTED); }
     static bool NodeClickable(uint8 state, uint8 team) { return state == BG_AB_NODE_TYPE_NEUTRAL || NodeHeld(state, 1 - team) || NodeTaking(state, 1 - team); }
 
-    // Ordre de prise : d'abord les bases proches de son camp, la forge au milieu
-    static uint8 const* NodeOrder(uint8 team)
-    {
-        static uint8 const alliance[BG_AB_DYNAMIC_NODES_COUNT] = { BG_AB_NODE_STABLES, BG_AB_NODE_BLACKSMITH, BG_AB_NODE_LUMBER_MILL, BG_AB_NODE_GOLD_MINE, BG_AB_NODE_FARM };
-        static uint8 const horde[BG_AB_DYNAMIC_NODES_COUNT] = { BG_AB_NODE_FARM, BG_AB_NODE_BLACKSMITH, BG_AB_NODE_GOLD_MINE, BG_AB_NODE_LUMBER_MILL, BG_AB_NODE_STABLES };
-        return team == TEAM_ALLIANCE ? alliance : horde;
-    }
-
-    static NavNode NodePos(uint8 node) { return ToNode(BG_AB_NodePositions[node]); }
-
     // Bannière actuellement posée sur une base
-    static GameObject* Banner(Player* me, BattlegroundAB* bg, uint8 node)
+    static GameObject* Banner(Player* me, NodeGame const& bg, uint8 node)
     {
         for (uint8 type = BG_AB_OBJECT_BANNER_NEUTRAL; type <= BG_AB_OBJECT_BANNER_HORDE; ++type)
-            if (GameObject* banner = me->GetMap()->GetGameObject(bg->BgObjects[node * 8 + type]))
+            if (GameObject* banner = me->GetMap()->GetGameObject(bg.Bg()->BgObjects[node * 8 + type]))
                 if (banner->isSpawned())
                     return banner;
         return nullptr;
@@ -1499,9 +1621,9 @@ private:
 
     // Prise d'une bannière : 1,5 s immobile à côté, comme l'incantation d'un joueur ; un coup reçu l'interrompt.
     // Vrai = prise en cours (le bot ne fait rien d'autre).
-    bool UseBanners(Player* me, BattlegroundAB* bg, uint8 mine, uint8 /*theirs*/)
+    bool UseBanners(Player* me, NodeGame const& bg, uint8 mine, uint8 /*theirs*/)
     {
-        if (bg->GetStatus() != STATUS_IN_PROGRESS || _info->Healer || _now < _captureBlock)
+        if (bg.Bg()->GetStatus() != STATUS_IN_PROGRESS || _info->Healer || _now < _captureBlock)
         {
             _captureStart = 0;
             return false;
@@ -1509,8 +1631,8 @@ private:
 
         NavNode const pos = ToNode(*me);
         int32 node = -1;
-        for (uint8 i = 0; i < BG_AB_DYNAMIC_NODES_COUNT; ++i)
-            if (Dist(pos, NodePos(i)) < 6.0f && NodeClickable(bg->GetNodeState(i), mine))
+        for (uint8 i = 0; i < bg.Count(); ++i)
+            if (Dist(pos, bg.Pos(i)) < 6.0f && NodeClickable(bg.State(i), mine))
                 node = i;
         GameObject* banner = node >= 0 ? Banner(me, bg, uint8(node)) : nullptr;
         if (!banner)
@@ -1544,36 +1666,37 @@ private:
 
         _captureStart = 0;
         _captureBlock = _now + 1000;
-        bg->EventPlayerClickedOnFlag(me, banner);
+        bg.Bg()->EventPlayerClickedOnFlag(me, banner);
         return false;
     }
 
-    Objective ChooseObjectiveAB(Player* me, BattlegroundAB* bg, uint8 mine, uint8 theirs)
+    Objective ChooseObjectiveAB(Player* me, NodeGame const& nodes, uint8 mine, uint8 theirs)
     {
         NavNode const pos = ToNode(*me);
         float const spacing = 5.0f + float(_seed % 8);
-        uint8 const* order = NodeOrder(mine);
+        Battleground* const bg = nodes.Bg();
+        uint8 const count = nodes.Count();
+        uint8 const* order = nodes.Order(mine);
         bool const blocked = _now < _captureBlock;          // vient d'être interrompu : combat d'abord
 
-        static char const* const names[BG_AB_DYNAMIC_NODES_COUNT] = { "les écuries", "la forge", "la ferme", "la scierie", "la mine d'or" };
-        auto label = [this](char const* verb, uint8 node)
+        auto label = [this, &nodes](char const* verb, uint8 node)
         {
-            _goalText = std::string(verb) + " " + names[node];      // gardé par bot : affiché par .azbot etat
+            _goalText = std::string(verb) + " " + nodes.Name(node); // gardé par bot : affiché par .azbot etat
             return _goalText.c_str();
         };
 
-        uint8 state[BG_AB_DYNAMIC_NODES_COUNT];
-        for (uint8 i = 0; i < BG_AB_DYNAMIC_NODES_COUNT; ++i)
-            state[i] = bg->GetNodeState(i);
+        uint8 state[MAX_NODES];
+        for (uint8 i = 0; i < count; ++i)
+            state[i] = nodes.State(i);
 
         // une base attaquée par l'ennemi tout près : la reprendre avant qu'elle tombe
         if (!_info->Healer)
-            for (uint8 i = 0; i < BG_AB_DYNAMIC_NODES_COUNT; ++i)
-                if (NodeTaking(state[i], theirs) && Dist(pos, NodePos(i)) < 50.0f)
-                    return { label("reprend", i), NodePos(i), 2.0f, !blocked };
+            for (uint8 i = 0; i < count; ++i)
+                if (NodeTaking(state[i], theirs) && Dist(pos, nodes.Pos(i)) < 50.0f)
+                    return { label("reprend", i), nodes.Pos(i), 2.0f, !blocked };
 
         std::vector<uint8> targets, held, taking;
-        for (uint8 k = 0; k < BG_AB_DYNAMIC_NODES_COUNT; ++k)
+        for (uint8 k = 0; k < count; ++k)
         {
             uint8 const i = order[k];
             if (NodeClickable(state[i], mine))
@@ -1588,21 +1711,21 @@ private:
         {
             if (Player* ally = FindEscort(me, bg, mine, nullptr))
                 return { "accompagne un allié", ToNode(*ally), 14.0f, false };
-            uint8 best = BG_AB_DYNAMIC_NODES_COUNT;
+            uint8 best = count;
             float bestDist = 1000.0f;
             for (uint8 i : taking)
-                if (Dist(pos, NodePos(i)) < bestDist) { bestDist = Dist(pos, NodePos(i)); best = i; }
+                if (Dist(pos, nodes.Pos(i)) < bestDist) { bestDist = Dist(pos, nodes.Pos(i)); best = i; }
             for (uint8 i : held)
-                if (Dist(pos, NodePos(i)) < bestDist) { bestDist = Dist(pos, NodePos(i)); best = i; }
-            if (best < BG_AB_DYNAMIC_NODES_COUNT)
-                return { label("soigne à", best), NodePos(best), spacing, false };
-            return { label("rejoint", order[0]), NodePos(order[0]), spacing, false };
+                if (Dist(pos, nodes.Pos(i)) < bestDist) { bestDist = Dist(pos, nodes.Pos(i)); best = i; }
+            if (best < count)
+                return { label("soigne à", best), nodes.Pos(best), spacing, false };
+            return { label("rejoint", order[0]), nodes.Pos(order[0]), spacing, false };
         }
 
         // une base attaquée par son camp : la garder jusqu'à la prise (60 s), si on est à côté
         for (uint8 i : taking)
-            if (Dist(pos, NodePos(i)) < 40.0f)
-                return { label("garde", i), NodePos(i), spacing, false };
+            if (Dist(pos, nodes.Pos(i)) < 40.0f)
+                return { label("garde", i), nodes.Pos(i), spacing, false };
 
         if (GuardsBase(me, bg, mine))
         {
@@ -1611,7 +1734,7 @@ private:
             if (!guard.empty())
             {
                 uint8 const node = guard[ClassRank(me, bg, mine) % guard.size()];
-                return { label("défend", node), NodePos(node), spacing, false };
+                return { label("défend", node), nodes.Pos(node), spacing, false };
             }
         }
 
@@ -1619,7 +1742,7 @@ private:
         {
             uint8 const groups = uint8(std::min<size_t>(2, targets.size()));
             uint8 const node = targets[AttackerRank(me, bg, mine) % groups];
-            return { label("attaque", node), NodePos(node), 2.0f, !blocked };
+            return { label("attaque", node), nodes.Pos(node), 2.0f, !blocked };
         }
 
         std::vector<uint8> guard = taking;
@@ -1627,40 +1750,41 @@ private:
         if (!guard.empty())
         {
             uint8 const node = guard[AttackerRank(me, bg, mine) % guard.size()];
-            return { label("défend", node), NodePos(node), spacing, false };
+            return { label("défend", node), nodes.Pos(node), spacing, false };
         }
-        return { label("rejoint", order[0]), NodePos(order[0]), spacing, false };
+        return { label("rejoint", order[0]), nodes.Pos(order[0]), spacing, false };
     }
 
-    Objective ChooseObjective(Player* me, BattlegroundWS* bg, uint8 mine, uint8 theirs, bool carrying)
+    Objective ChooseObjective(Player* me, FlagGame const& flags, uint8 mine, uint8 theirs, bool carrying)
     {
+        Battleground* const bg = flags.Bg();
         NavNode const pos = ToNode(*me);
-        uint8 const myFlag = bg->GetFlagState(TeamId[mine]);
-        uint8 const theirFlag = bg->GetFlagState(TeamId[theirs]);
+        uint8 const myFlag = flags.State(mine);
+        uint8 const theirFlag = flags.State(theirs);
         float const spacing = 5.0f + float(_seed % 8);         // ne pas s'empiler au même endroit
 
-        Player* enemyCarrier = myFlag == BG_WS_FLAG_STATE_ON_PLAYER ? FindInBattleground(me, bg->GetFlagPickerGUID(mine)) : nullptr;
-        Player* allyCarrier = theirFlag == BG_WS_FLAG_STATE_ON_PLAYER ? FindInBattleground(me, bg->GetFlagPickerGUID(theirs)) : nullptr;
+        Player* enemyCarrier = myFlag == FlagGame::ON_PLAYER ? FindInBattleground(me, flags.Picker(mine)) : nullptr;
+        Player* allyCarrier = theirFlag == FlagGame::ON_PLAYER ? FindInBattleground(me, flags.Picker(theirs)) : nullptr;
 
         if (carrying)
         {
             // les deux drapeaux sont pris : attendre à la base, puis aller chercher le porteur ennemi si personne ne peut le faire
-            if (enemyCarrier && Dist(pos, FlagStand[mine]) < 20.0f && !_waitSince)
+            if (enemyCarrier && Dist(pos, flags.Stand(mine)) < 20.0f && !_waitSince)
                 _waitSince = _now;
             if (!enemyCarrier)
                 _waitSince = 0;
             uint32 const patience = bg->GetPlayersCountByTeam(TeamId[mine]) > 1 ? 120000 : 30000;
             if (enemyCarrier && _waitSince && _now - _waitSince > patience)
                 return { "porte le drapeau, chasse le porteur ennemi", ToNode(*enemyCarrier), 2.0f, false };
-            if (GameObject* flag = DroppedFlag(me, bg, mine))
+            if (GameObject* flag = DroppedFlag(me, flags, mine))
                 if (Dist(pos, ToNode(*flag)) < 40.0f)
                     return { "porte le drapeau, rend le sien", ToNode(*flag), 1.0f, true };
-            return { "ramène le drapeau", FlagStand[mine], 1.0f, false };
+            return { "ramène le drapeau", flags.Stand(mine), 1.0f, false };
         }
         _waitSince = 0;
 
-        GameObject* const myDropped = DroppedFlag(me, bg, mine);
-        GameObject* const theirDropped = DroppedFlag(me, bg, theirs);
+        GameObject* const myDropped = DroppedFlag(me, flags, mine);
+        GameObject* const theirDropped = DroppedFlag(me, flags, theirs);
 
         if (_info->Healer)
         {
@@ -1672,7 +1796,7 @@ private:
                 return { "accompagne un allié", ToNode(*ally), 14.0f, false };
             if (allyCarrier)
                 return { "soigne le porteur allié", ToNode(*allyCarrier), 12.0f, false };
-            return { "soigne à sa base", FlagStand[mine], spacing, false };
+            return { "soigne à sa base", flags.Stand(mine), spacing, false };
         }
 
         if (GuardsBase(me, bg, mine))
@@ -1683,7 +1807,7 @@ private:
                 return { "chasse le porteur ennemi", ToNode(*enemyCarrier), 2.0f, false };
             if (theirDropped && Dist(pos, ToNode(*theirDropped)) < 60.0f)
                 return { "ramasse le drapeau au sol", ToNode(*theirDropped), 1.0f, true };
-            return { "défend sa base", FlagStand[mine], spacing, false };
+            return { "défend sa base", flags.Stand(mine), spacing, false };
         }
 
         if (myDropped && (!theirDropped || Dist(pos, ToNode(*myDropped)) < Dist(pos, ToNode(*theirDropped))))
@@ -1691,16 +1815,16 @@ private:
         if (theirDropped)
             return { "ramasse le drapeau au sol", ToNode(*theirDropped), 1.0f, true };
 
-        if (theirFlag == BG_WS_FLAG_STATE_ON_PLAYER)
+        if (theirFlag == FlagGame::ON_PLAYER)
         {
             if (enemyCarrier && (!allyCarrier || me->getClass() == CLASS_WARRIOR || Dist(pos, ToNode(*enemyCarrier)) < 60.0f))
                 return { "chasse le porteur ennemi", ToNode(*enemyCarrier), 2.0f, false };
             if (allyCarrier)
                 return { "escorte le porteur allié", ToNode(*allyCarrier), spacing, false };
-            return { "défend sa base", FlagStand[mine], spacing, false };
+            return { "défend sa base", flags.Stand(mine), spacing, false };
         }
 
-        return { "va prendre le drapeau", FlagStand[theirs], 1.0f, theirFlag == BG_WS_FLAG_STATE_ON_BASE };
+        return { "va prendre le drapeau", flags.Stand(theirs), 1.0f, theirFlag == FlagGame::ON_BASE };
     }
 
     static float ManaPct(Player* me)
@@ -2563,10 +2687,11 @@ struct BotCharacter
 
 enum BotState { BOT_OFFLINE, BOT_CONNECTING, BOT_ENTERING, BOT_PLAYING, BOT_LEAVING };
 
-// Champs de bataille joués par les bots : Goulet et Bassin Arathi, tranche du niveau 85
+// Champs de bataille joués par les bots : Goulet, Pics-Jumeaux, Bassin Arathi, Gilnéas (aussi tirés par le BG aléatoire), tranche du niveau 85
 static bool IsBotBattleground(Battleground const* bg)
 {
-    return bg && !bg->isArena() && !bg->isRated() && (bg->GetMapId() == WARSONG_MAP || bg->GetMapId() == ARATHI_MAP)
+    return bg && !bg->isArena() && !bg->isRated()
+        && (bg->GetMapId() == WARSONG_MAP || bg->GetMapId() == ARATHI_MAP || bg->GetMapId() == TWIN_PEAKS_MAP || bg->GetMapId() == GILNEAS_MAP)
         && bg->GetMinLevel() <= BOT_LEVEL && bg->GetMaxLevel() >= BOT_LEVEL;
 }
 
@@ -2956,6 +3081,9 @@ public:
         _queueWait = uint32(std::max(0, sConfigMgr->GetIntDefault("Azimov.Bots.Attente", 120))) * IN_MILLISECONDS;
         _teamSize = uint32(std::clamp(sConfigMgr->GetIntDefault("Azimov.Bots.Equipe", 10), 1, 10));
         _teamSizeArathi = uint32(std::clamp(sConfigMgr->GetIntDefault("Azimov.Bots.Equipe.Arathi", 15), 1, 15));
+        _teamSizeTwinPeaks = uint32(std::clamp(sConfigMgr->GetIntDefault("Azimov.Bots.Equipe.PicsJumeaux", 10), 1, 10));
+        _teamSizeGilneas = uint32(std::clamp(sConfigMgr->GetIntDefault("Azimov.Bots.Equipe.Gilneas", 10), 1, 10));
+        _random = sConfigMgr->GetBoolDefault("Azimov.Bots.Aleatoire", true);
 
         Config.IlvlMin = uint32(std::clamp(sConfigMgr->GetIntDefault("Azimov.Bots.Ilvl.Min", 318), 1, 1000));
         Config.IlvlMax = uint32(std::clamp(sConfigMgr->GetIntDefault("Azimov.Bots.Ilvl.Max", 390), int32(Config.IlvlMin), 1000));
@@ -3144,17 +3272,42 @@ private:
         return false;
     }
 
-    // Un joueur seul dans la file du Goulet finit par jouer : le champ de bataille est lancé, les bots le complètent
+    // bots libres d'un camp
+    uint32 AvailableBots(uint8 team) const
+    {
+        uint32 count = 0;
+        for (auto const& bot : _bots)
+            if (bot->IsAvailable(team))
+                ++count;
+        return count;
+    }
+
+    uint32 TeamSizeFor(uint32 map) const
+    {
+        switch (map)
+        {
+            case ARATHI_MAP:     return _teamSizeArathi;
+            case TWIN_PEAKS_MAP: return _teamSizeTwinPeaks;
+            case GILNEAS_MAP:    return _teamSizeGilneas;
+            default:             return _teamSize;
+        }
+    }
+
+    // Un joueur seul dans la file d'un champ de bataille des bots (ou du BG aléatoire) finit par jouer :
+    // le champ de bataille est lancé, les bots le complètent
     void StartWaitingBattleground()
     {
         if (!_queueWait || !HasReadyBot())
             return;
-        static struct { BattlegroundTypeId Type; uint32 Map; char const* Name; } const battlegrounds[] =
+        struct Entry { BattlegroundTypeId Type; uint32 Map; char const* Name; };
+        static Entry const battlegrounds[] =
         {
-            { BATTLEGROUND_WS, WARSONG_MAP, "Goulet" },
-            { BATTLEGROUND_AB, ARATHI_MAP, "Bassin Arathi" }
+            { BATTLEGROUND_WS,  WARSONG_MAP,    "Goulet" },
+            { BATTLEGROUND_TP,  TWIN_PEAKS_MAP, "Pics-Jumeaux" },
+            { BATTLEGROUND_AB,  ARATHI_MAP,     "Bassin Arathi" },
+            { BATTLEGROUND_BFG, GILNEAS_MAP,    "Bataille de Gilnéas" }
         };
-        for (auto const& entry : battlegrounds)
+        for (Entry const& entry : battlegrounds)
         {
             PvPDifficultyEntry const* bracket = sDBCManager.GetBattlegroundBracketByLevel(entry.Map, BOT_LEVEL);
             if (!bracket)
@@ -3163,6 +3316,32 @@ private:
             if (sBattlegroundMgr->GetBattlegroundQueue(queue).StartIncomplete(entry.Type, bracket, _queueWait))
                 TC_LOG_INFO("scripts", "Azimov Bots : %s lancé, les bots vont compléter les équipes.", entry.Name);
         }
+
+        // BG aléatoire : tiré parmi les champs de bataille des bots, de préférence un que les bots libres remplissent
+        if (!_random)
+            return;
+        Battleground* randomTemplate = sBattlegroundMgr->GetBattlegroundTemplate(BATTLEGROUND_RB);
+        PvPDifficultyEntry const* bracket = randomTemplate ? sDBCManager.GetBattlegroundBracketByLevel(randomTemplate->GetMapId(), BOT_LEVEL) : nullptr;
+        if (!bracket)
+            return;
+        uint32 const free = std::min(AvailableBots(TEAM_ALLIANCE), AvailableBots(TEAM_HORDE));
+        std::vector<Entry const*> fitting, all;
+        for (Entry const& entry : battlegrounds)
+        {
+            if (!sBattlegroundMgr->GetBattlegroundTemplate(entry.Type))
+                continue;
+            all.push_back(&entry);
+            if (TeamSizeFor(entry.Map) <= free)
+                fitting.push_back(&entry);
+        }
+        if (all.empty())
+            return;
+        Entry const* chosen = fitting.empty() ? all[urand(0, uint32(all.size()) - 1)] : fitting[urand(0, uint32(fitting.size()) - 1)];
+        if (fitting.empty() && chosen->Map == ARATHI_MAP && all.size() > 1)
+            chosen = all[0];        // pas assez de bots libres : plutôt un BG à 10
+        BattlegroundQueueTypeId const queue = BattlegroundMgr::BGQueueTypeId(BATTLEGROUND_RB, 0);
+        if (sBattlegroundMgr->GetBattlegroundQueue(queue).StartIncomplete(BATTLEGROUND_RB, bracket, _queueWait, chosen->Type))
+            TC_LOG_INFO("scripts", "Azimov Bots : BG aléatoire lancé (%s), les bots vont compléter les équipes.", chosen->Name);
     }
 
     void Balance(uint32 elapsed)
@@ -3210,7 +3389,7 @@ private:
             for (uint8 team = TEAM_ALLIANCE; team <= TEAM_HORDE; ++team)
             {
                 uint32 const room = limit > real[team] ? limit - real[team] : 0;
-                uint32 const teamSize = bg->GetMapId() == ARATHI_MAP ? _teamSizeArathi : _teamSize;
+                uint32 const teamSize = TeamSizeFor(bg->GetMapId());
                 target[team] = std::min(limit - std::min(limit, WaitingPlayers(bg, team, room)),
                     std::max(teamSize, std::max(real[TEAM_ALLIANCE], real[TEAM_HORDE])));
             }
@@ -3315,6 +3494,9 @@ private:
     uint32 _queueWait = 2 * MINUTE * IN_MILLISECONDS;
     uint32 _teamSize = 10;
     uint32 _teamSizeArathi = 15;
+    uint32 _teamSizeTwinPeaks = 10;
+    uint32 _teamSizeGilneas = 10;
+    bool _random = true;
     uint32 _timer = 0;
     uint32 _managerTimer = 0;
     uint32 _powerTimer = 0;
