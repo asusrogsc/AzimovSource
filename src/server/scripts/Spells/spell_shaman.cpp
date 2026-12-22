@@ -1774,7 +1774,11 @@ class spell_sha_searing_bolt : public SpellScript
             previousStacks = old->GetBase()->GetStackAmount();
         }
 
-        owner->CastSpell(target, SPELL_SHAMAN_SEARING_FLAMES_DAMAGE, CastSpellExtraArgs(talent).AddSpellBP0(perTick));
+        // 22/12/2026 : le DoT était LANCÉ par le chaman sur la cible du totem. La portée de 77661 est très courte :
+        // dès que le chaman n'était pas collé à la cible, le sort était refusé (« Vous êtes trop loin ! ») et rien
+        // n'était posé. Le DoT est maintenant posé directement, comme une aura du chaman, sans test de portée.
+        if (!owner->AddAura(SPELL_SHAMAN_SEARING_FLAMES_DAMAGE, target))
+            return;
 
         if (AuraEffect* dot = target->GetAuraEffect(SPELL_SHAMAN_SEARING_FLAMES_DAMAGE, EFFECT_0, owner->GetGUID()))
         {

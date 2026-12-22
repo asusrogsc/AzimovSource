@@ -607,6 +607,11 @@ namespace AzGunzou
 
             AzimovTerrasseBossVaincu(me, 1);
 
+            // Classements (Infos serveur) : Gunzou ne meurt jamais, sa fuite compte comme un boss tué
+            // (score JcE, boss tués, premiers du royaume) pour tous les joueurs de l'instance.
+            if (AzimovCreatureDied)
+                AzimovCreatureDied(me);
+
             Creature* boss = me;
             me->m_Events.AddEventAtOffset([boss]()
             {
